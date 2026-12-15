@@ -1,35 +1,316 @@
+
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Jarvis</title>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>JARVIS AI</title>
+
 <style>
-body{font-family:sans-serif;background:#111;color:#eee;text-align:center;padding:30px}
-button{font-size:22px;padding:20px 40px;border-radius:40px;border:none;background:#2d8cff;color:#fff}
-#out{margin-top:30px;font-size:20px}
+*{box-sizing:border-box}
+
+body{
+ margin:0;
+ min-height:100vh;
+ padding:20px;
+ display:flex;
+ align-items:center;
+ justify-content:center;
+ background:radial-gradient(circle,#123b59,#050b13 75%);
+ color:#d8f6ff;
+ font-family:Arial,sans-serif;
+}
+
+.panel{
+ width:100%;
+ max-width:440px;
+ text-align:center;
+ padding:28px 20px;
+ border:1px solid #168bc0;
+ border-radius:24px;
+ background:#071522;
+ box-shadow:0 0 35px #008cff55;
+}
+
+h1{
+ letter-spacing:7px;
+ color:#39caff;
+}
+
+.circle{
+ width:145px;
+ height:145px;
+ border-radius:50%;
+ border:3px solid #26caff;
+ margin:25px auto;
+ display:grid;
+ place-items:center;
+ box-shadow:0 0 30px #00aaff88;
+}
+
+.core{
+ width:85px;
+ height:85px;
+ border-radius:50%;
+ background:radial-gradient(circle,#fff,#159acb 55%,#06314f);
+ box-shadow:0 0 30px #20caff;
+}
+
+button,select{
+ padding:14px 20px;
+ border-radius:30px;
+ border:1px solid #28bfff;
+ background:#092b43;
+ color:white;
+ font-size:16px;
+ margin:7px;
+}
+
+#out{
+ margin:20px 0;
+ padding:16px;
+ min-height:65px;
+ border:1px solid #155477;
+ border-radius:12px;
+ overflow-wrap:anywhere;
+}
+
+small{color:#79a9c0}
 </style>
 </head>
+
 <body>
-<h1>Jarvis</h1>
-<button id="talk">Tap and speak</button>
-<div id="out">Ready</div>
+
+<div class="panel">
+
+<p>SYSTEM ONLINE</p>
+<h1>J.A.R.V.I.S</h1>
+
+<div class="circle">
+<div class="core"></div>
+</div>
+
+<p id="status">Ready, Sir.</p>
+
+<select id="language">
+<option value="en-IN">English</option>
+<option value="ta-IN">Tamil</option>
+</select>
+
+<br>
+
+<button id="talk">🎙 Speak</button>
+<button id="stop">■ Stop</button>
+
+<div id="out">Awaiting your command...</div>
+
+<small>PERSONAL AI ASSISTANT</small>
+
+</div>
+
 <script>
-const out = document.getElementById('out');
-const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-if (!SR) { out.textContent = 'Speech recognition not supported. Use Chrome.'; }
-const rec = new SR();
-rec.lang = 'ta-IN';
-rec.interimResults = false;
-rec.onstart = () => out.textContent = 'Listening...';
-rec.onerror = e => out.textContent = 'Mic error: ' + e.error;
-rec.onresult = e => {
-  const text = e.results[0][0].transcript;
-  out.textContent = 'You said: ' + text;
-  const u = new SpeechSynthesisUtterance('You said ' + text);
-  speechSynthesis.speak(u);
+
+const out=document.getElementById("out");
+const status=document.getElementById("status");
+const language=document.getElementById("language");
+
+const SR=window.SpeechRecognition||
+window.webkitSpeechRecognition;
+
+let rec=null;
+
+function speak(message){
+ const u=new SpeechSynthesisUtterance(message);
+ u.lang=language.value;
+ speechSynthesis.cancel();
+ speechSynthesis.speak(u);
+}
+
+const apps=[
+ {
+  names:["whatsapp","வாட்ஸ்அப்","வாட்ஸ் அப்"],
+  url:"https://www.whatsapp.com/",
+  label:"WhatsApp"
+ },
+ {
+  names:["instagram","இன்ஸ்டாகிராம்"],
+  url:"https://www.instagram.com/",
+  label:"Instagram"
+ },
+ {
+  names:["gmail","email","mail","ஜிமெயில்","மெயில்"],
+  url:"https://mail.google.com/",
+  label:"Gmail"
+ },
+ {
+  names:["twitter","x app","ட்விட்டர்"],
+  url:"https://x.com/",
+  label:"X / Twitter"
+ },
+ {
+  names:["youtube","யூடியூப்"],
+  url:"https://www.youtube.com/",
+  label:"YouTube"
+ },
+ {
+  names:["facebook","ஃபேஸ்புக்"],
+  url:"https://www.facebook.com/",
+  label:"Facebook"
+ },
+ {
+  names:["telegram","டெலிகிராம்"],
+  url:"https://web.telegram.org/",
+  label:"Telegram"
+ },
+ {
+  names:["snapchat","ஸ்னாப்சாட்"],
+  url:"https://www.snapchat.com/",
+  label:"Snapchat"
+ },
+ {
+  names:["chrome","குரோம்"],
+  url:"https://www.google.com/",
+  label:"Chrome / Google"
+ },
+ {
+  names:["google","கூகுள்"],
+  url:"https://www.google.com/",
+  label:"Google"
+ }
+];
+
+function handleCommand(command){
+
+ const cmd=command.toLowerCase().trim();
+
+ out.textContent="You said: "+command;
+
+ const app=apps.find(item=>
+  item.names.some(name=>cmd.includes(name))
+ );
+
+ if(app){
+
+  const message=language.value==="ta-IN"
+   ?app.label+" திறக்கப்படுகிறது"
+   :"Opening "+app.label;
+
+  status.textContent="Opening "+app.label;
+
+  speak(message);
+
+  setTimeout(()=>{
+   window.location.href=app.url;
+  },500);
+
+  return;
+ }
+
+ if(cmd.includes("hello")||cmd.includes("வணக்கம்")){
+
+  status.textContent="Online";
+
+  speak(language.value==="ta-IN"
+   ?"வணக்கம் ஐயா. நான் தயார்."
+   :"Hello Sir. JARVIS is ready.");
+
+  return;
+ }
+
+ if(cmd.includes("time")||cmd.includes("நேரம்")){
+
+  const time=new Date().toLocaleTimeString();
+
+  out.textContent="Time: "+time;
+
+  speak("The time is "+time);
+
+  return;
+ }
+
+ if(cmd.includes("date")||cmd.includes("தேதி")){
+
+  const date=new Date().toLocaleDateString();
+
+  out.textContent="Date: "+date;
+
+  speak("Today's date is "+date);
+
+  return;
+ }
+
+ status.textContent="Command received";
+
+ speak(language.value==="ta-IN"
+  ?"மன்னிக்கவும். இந்த கட்டளை இன்னும் எனக்குத் தெரியவில்லை."
+  :"Sorry Sir. I don't understand that command yet.");
+
+}
+
+if(!SR){
+
+ status.textContent="Use Chrome browser";
+
+ out.textContent="Speech recognition unavailable.";
+
+ document.getElementById("talk").disabled=true;
+
+}else{
+
+ rec=new SR();
+
+ rec.continuous=false;
+ rec.interimResults=false;
+
+ rec.onstart=()=>{
+  status.textContent="Listening...";
+  out.textContent="Listening, Sir...";
+ };
+
+ rec.onresult=(e)=>{
+  const command=e.results[0][0].transcript;
+  handleCommand(command);
+ };
+
+ rec.onerror=(e)=>{
+  status.textContent="Mic error: "+e.error;
+ };
+
+ rec.onend=()=>{
+  if(status.textContent==="Listening...")
+   status.textContent="Ready, Sir.";
+ };
+
+}
+
+document.getElementById("talk").onclick=()=>{
+
+ if(rec){
+
+  rec.lang=language.value;
+
+  try{
+   rec.start();
+  }catch(e){
+   status.textContent="Please try again";
+  }
+
+ }
+
 };
-document.getElementById('talk').onclick = () => rec.start();
+
+document.getElementById("stop").onclick=()=>{
+
+ if(rec)rec.stop();
+
+ speechSynthesis.cancel();
+
+ status.textContent="Standby, Sir.";
+
+};
+
 </script>
+
 </body>
-  </html>
+</html>
+
