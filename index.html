@@ -1,239 +1,248 @@
 
-package com.jarvis.app
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>JARVIS AI</title>
 
-import android.app.Activity
-import android.content.Intent
-import android.net.Uri
-import android.os.Bundle
-import android.speech.RecognizerIntent
-import android.speech.tts.TextToSpeech
-import android.widget.*
-import org.json.JSONObject
-import org.json.JSONArray
-import java.net.HttpURLConnection
-import java.net.URL
-import kotlin.concurrent.thread
+<style>
+*{box-sizing:border-box}
+body{
+ margin:0;
+ min-height:100vh;
+ background:radial-gradient(circle,#123b59,#050914);
+ color:white;
+ font-family:Arial,sans-serif;
+ padding:20px;
+}
+.container{
+ max-width:600px;
+ margin:auto;
+ text-align:center;
+}
+h1{
+ color:#00eaff;
+ letter-spacing:5px;
+ text-shadow:0 0 15px #00eaff;
+}
+.status{color:#00ff9d;font-size:13px}
+#chat{
+ height:52vh;
+ overflow-y:auto;
+ background:#071522;
+ border:1px solid #087b9b;
+ border-radius:15px;
+ padding:15px;
+ margin:20px 0;
+ text-align:left;
+}
+.msg{margin:12px 0;line-height:1.5}
+.user{color:#00eaff}
+.jarvis{color:#00ff9d}
+input,button{
+ padding:14px;
+ border-radius:10px;
+ border:1px solid #087b9b;
+ margin:5px 0;
+}
+input{
+ width:100%;
+ background:#102638;
+ color:white;
+}
+button{
+ background:#007e9e;
+ color:white;
+ font-weight:bold;
+ cursor:pointer;
+}
+.controls{
+ display:flex;
+ gap:5px;
+}
+.controls input{flex:1;min-width:0}
+#send{width:75px}
+#mic{background:#087b59}
+.small{font-size:12px;color:#a9bdc9}
+</style>
+</head>
 
-class MainActivity : Activity(), TextToSpeech.OnInitListener {
+<body>
+<div class="container">
 
-    private lateinit var tts: TextToSpeech
-    private lateinit var output: TextView
-    private val history = JSONArray()
+<h1>J.A.R.V.I.S</h1>
+<p class="status">● SYSTEM ONLINE</p>
+<p class="small">JUST A RATHER VERY INTELLIGENT SYSTEM</p>
 
-    private val SYSTEM = """
-You are JARVIS, an advanced AI assistant like Claude.
-You are intelligent, friendly, witty and respectful.
-Call the user Sir.
-Understand English and Tamil.
-Answer naturally and intelligently.
-Keep spoken replies concise.
+<input id="key" type="password"
+placeholder="Enter your Groq API key">
 
-You can perform these actions:
-open_app, call, sms, alarm, none.
+<button onclick="connect()">CONNECT AI BRAIN</button>
 
-Always respond ONLY in valid JSON:
-{
- "say":"Your natural response",
- "action":"none",
- "target":"",
- "text":"",
- "hour":0,
- "minute":0
+<div id="chat">
+<div class="msg jarvis">
+JARVIS: Good evening, Sir. Systems are online. How may I assist you?
+</div>
+</div>
+
+<div class="controls">
+<input id="message" placeholder="Talk to JARVIS..."
+onkeydown="if(event.key==='Enter')sendMessage()">
+<button id="send" onclick="sendMessage()">SEND</button>
+</div>
+
+<button id="mic" onclick="listen()">🎤 SPEAK</button>
+<button onclick="speak('Good evening Sir. JARVIS is online.')">🔊 TEST VOICE</button>
+
+<p class="small">AI powered by Groq | Voice enabled</p>
+</div>
+
+<script>
+let apiKey="";
+let history=[];
+
+function connect(){
+ apiKey=document.getElementById("key").value.trim();
+ if(!apiKey){
+  alert("Please enter your Groq API key.");
+  return;
+ }
+ add("JARVIS","AI brain connected. How may I assist you, Sir?");
+ speak("AI brain connected, Sir.");
 }
 
-For normal questions use action none.
-For opening applications use open_app.
-Never claim an action was completed unless it actually succeeded.
-"""
-
-    override fun onCreate(b: Bundle?) {
-        super.onCreate(b)
-
-        tts = TextToSpeech(this, this)
-
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(35, 70, 35, 35)
-        }
-
-        output = TextView(this).apply {
-            text = "JARVIS AI ONLINE"
-            textSize = 22f
-        }
-
-        val button = Button(this).apply {
-            text = "🎙 TALK TO JARVIS"
-            setOnClickListener { listen() }
-        }
-
-        layout.addView(output)
-        layout.addView(button)
-        setContentView(layout)
-    }
-
-    override fun onInit(status: Int) {}
-
-    private fun listen() {
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-        intent.putExtra(
-            RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-            RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-        )
-        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
-        startActivityForResult(intent, 1)
-    }
-
-    override fun onActivityResult(
-        requestCode: Int,
-        resultCode: Int,
-        data: Intent?
-    ) {
-        super.onActivityResult(requestCode, resultCode, data)
-
-        if (requestCode == 1 && resultCode == RESULT_OK) {
-            val message = data?.getStringArrayListExtra(
-                RecognizerIntent.EXTRA_RESULTS
-            )?.firstOrNull() ?: return
-
-            output.text = "You: $message"
-
-            thread {
-                try {
-                    val response = askClaude(message)
-                    runOnUiThread { act(response) }
-                } catch (e: Exception) {
-                    runOnUiThread {
-                        output.text = "Error: ${e.message}"
-                    }
-                }
-            }
-        }
-    }
-
-    private fun askClaude(message: String): JSONObject {
-        history.put(
-            JSONObject()
-                .put("role", "user")
-                .put("content", message)
-        )
-
-        val body = JSONObject()
-            .put("model", "claude-sonnet-4-5")
-            .put("max_tokens", 500)
-            .put("system", SYSTEM)
-            .put("messages", history)
-
-        val connection = URL(
-            "https://api.anthropic.com/v1/messages"
-        ).openConnection() as HttpURLConnection
-
-        connection.requestMethod = "POST"
-        connection.doOutput = true
-
-        connection.setRequestProperty(
-            "x-api-key",
-            BuildConfig.API_KEY
-        )
-        connection.setRequestProperty(
-            "anthropic-version",
-            "2023-06-01"
-        )
-        connection.setRequestProperty(
-            "content-type",
-            "application/json"
-        )
-
-        connection.outputStream.use {
-            it.write(body.toString().toByteArray())
-        }
-
-        val stream = if (connection.responseCode < 300) {
-            connection.inputStream
-        } else {
-            connection.errorStream
-        }
-
-        val response = JSONObject(
-            stream.bufferedReader().use { it.readText() }
-        )
-
-        if (connection.responseCode >= 300) {
-            throw Exception(response.optString("error"))
-        }
-
-        val answer = response.getJSONArray("content")
-            .getJSONObject(0)
-            .getString("text")
-            .replace("```json", "")
-            .replace("```", "")
-            .trim()
-
-        history.put(
-            JSONObject()
-                .put("role", "assistant")
-                .put("content", answer)
-        )
-
-        return JSONObject(answer)
-    }
-
-    private fun act(data: JSONObject) {
-        val say = data.optString("say", "Yes Sir.")
-
-        output.text = say
-        tts.speak(say, TextToSpeech.QUEUE_FLUSH, null, "jarvis")
-
-        when (data.optString("action")) {
-            "open_app" -> openApp(data.optString("target"))
-
-            "call" -> {
-                startActivity(
-                    Intent(
-                        Intent.ACTION_DIAL,
-                        Uri.parse("tel:" + data.optString("target"))
-                    )
-                )
-            }
-
-            "sms" -> {
-                startActivity(
-                    Intent(
-                        Intent.ACTION_SENDTO,
-                        Uri.parse("smsto:" + data.optString("target"))
-                    ).putExtra("sms_body", data.optString("text"))
-                )
-            }
-        }
-    }
-
-    private fun openApp(name: String) {
-        val intent = Intent(Intent.ACTION_MAIN)
-            .addCategory(Intent.CATEGORY_LAUNCHER)
-
-        val app = packageManager.queryIntentActivities(intent, 0)
-            .firstOrNull {
-                it.loadLabel(packageManager)
-                    .toString().contains(name, true)
-            }
-
-        val launch = app?.activityInfo?.packageName?.let {
-            packageManager.getLaunchIntentForPackage(it)
-        }
-
-        if (launch != null) {
-            startActivity(launch)
-        } else {
-            Toast.makeText(
-                this,
-                "App not found",
-                Toast.LENGTH_SHORT
-            ).show()
-        }
-    }
-
-    override fun onDestroy() {
-        tts.stop()
-        tts.shutdown()
-        super.onDestroy()
-    }
+function add(sender,text){
+ const chat=document.getElementById("chat");
+ const div=document.createElement("div");
+ div.className="msg "+(sender==="YOU"?"user":"jarvis");
+ div.textContent=sender+": "+text;
+ chat.appendChild(div);
+ chat.scrollTop=chat.scrollHeight;
 }
+
+function speak(text){
+ const speech=new SpeechSynthesisUtterance(text);
+ speech.lang="en-IN";
+ speech.rate=1;
+ speechSynthesis.cancel();
+ speechSynthesis.speak(speech);
+}
+
+async function sendMessage(){
+ const box=document.getElementById("message");
+ const text=box.value.trim();
+ if(!text)return;
+
+ box.value="";
+ add("YOU",text);
+
+ if(runCommand(text))return;
+
+ if(!apiKey){
+  add("JARVIS","Sir, please connect your AI brain first.");
+  return;
+ }
+
+ history.push({role:"user",content:text});
+
+ try{
+  const response=await fetch(
+   "https://api.groq.com/openai/v1/chat/completions",
+   {
+    method:"POST",
+    headers:{
+     "Content-Type":"application/json",
+     "Authorization":"Bearer "+apiKey
+    },
+    body:JSON.stringify({
+     model:"openai/gpt-oss-20b",
+     messages:[
+      {
+       role:"system",
+       content:"You are JARVIS, a professional futuristic AI assistant. Call the user Sir. Speak naturally and clearly. Understand English and Tamil. Give concise, helpful answers. Never claim an action was completed unless it actually was."
+      },
+      ...history
+     ],
+     temperature:0.7,
+     max_tokens:700
+    })
+   }
+  );
+
+  const data=await response.json();
+
+  if(!response.ok){
+   throw new Error(data.error?.message||"API request failed");
+  }
+
+  const answer=data.choices[0].message.content;
+  history.push({role:"assistant",content:answer});
+  add("JARVIS",answer);
+  speak(answer);
+
+ }catch(error){
+  add("JARVIS","AI error: "+error.message);
+ }
+}
+
+function runCommand(text){
+ const t=text.toLowerCase();
+
+ if(t.includes("open youtube")){
+  add("JARVIS","Opening YouTube, Sir.");
+  window.location.href=
+   "intent://www.youtube.com/#Intent;scheme=https;package=com.google.android.youtube;end";
+  return true;
+ }
+
+ if(t.includes("open whatsapp")){
+  add("JARVIS","Opening WhatsApp, Sir.");
+  window.location.href="https://wa.me/";
+  return true;
+ }
+
+ if(t.includes("open chrome")){
+  add("JARVIS","Opening Chrome, Sir.");
+  window.location.href=
+   "intent://#Intent;scheme=googlechrome;package=com.android.chrome;end";
+  return true;
+ }
+
+ if(t.includes("open google")){
+  add("JARVIS","Opening Google, Sir.");
+  window.location.href="https://www.google.com";
+  return true;
+ }
+
+ return false;
+}
+
+function listen(){
+ const Recognition=
+  window.SpeechRecognition||window.webkitSpeechRecognition;
+
+ if(!Recognition){
+  add("JARVIS","Voice recognition is not supported in this browser.");
+  return;
+ }
+
+ const recognition=new Recognition();
+ recognition.lang="en-IN";
+ recognition.interimResults=false;
+
+ recognition.onresult=function(event){
+  document.getElementById("message").value=
+   event.results[0][0].transcript;
+  sendMessage();
+ };
+
+ recognition.onerror=function(){
+  add("JARVIS","I could not hear that clearly, Sir.");
+ };
+
+ recognition.start();
+}
+</script>
+</body>
+</html>
