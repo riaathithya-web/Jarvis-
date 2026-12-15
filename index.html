@@ -1,91 +1,239 @@
+
 package com.jarvis.app
 
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import android.provider.AlarmClock
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import android.widget.*
-import org.json.*
+import org.json.JSONObject
+import org.json.JSONArray
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.concurrent.thread
 
 class MainActivity : Activity(), TextToSpeech.OnInitListener {
-  private lateinit var tts: TextToSpeech
-  private lateinit var out: TextView
-  private val history = JSONArray()
 
-  private val SYSTEM = """You are JARVIS, a witty, respectful phone assistant for Android.
-Reply ONLY with JSON: {"say":"short spoken reply","action":"none|open_app|call|sms|alarm","target":"app name or phone number","text":"sms text","hour":0,"minute":0}"""
+    private lateinit var tts: TextToSpeech
+    private lateinit var output: TextView
+    private val history = JSONArray()
 
-  override fun onCreate(b: Bundle?) {
-    super.onCreate(b)
-    tts = TextToSpeech(this, this)
-    val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40,80,40,40) }
-    out = TextView(this).apply { text = "Ready, boss."; textSize = 18f }
-    val btn = Button(this).apply { text = "🎙 Speak"; setOnClickListener { listen() } }
-    box.addView(btn); box.addView(out); setContentView(box)
-  }
+    private val SYSTEM = """
+You are JARVIS, an advanced AI assistant like Claude.
+You are intelligent, friendly, witty and respectful.
+Call the user Sir.
+Understand English and Tamil.
+Answer naturally and intelligently.
+Keep spoken replies concise.
 
-  override fun onInit(s: Int) {}
+You can perform these actions:
+open_app, call, sms, alarm, none.
 
-  private fun listen() {
-    startActivityForResult(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-      .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-      .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN"), 1)
-  }
+Always respond ONLY in valid JSON:
+{
+ "say":"Your natural response",
+ "action":"none",
+ "target":"",
+ "text":"",
+ "hour":0,
+ "minute":0
+}
 
-  override fun onActivityResult(rc: Int, res: Int, d: Intent?) {
-    super.onActivityResult(rc, res, d)
-    val said = d?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull() ?: return
-    out.text = "You: $said"
-    thread {
-      try { act(askClaude(said)) }
-      catch (e: Exception) { runOnUiThread { out.text = "Error: ${e.message}" } }
+For normal questions use action none.
+For opening applications use open_app.
+Never claim an action was completed unless it actually succeeded.
+"""
+
+    override fun onCreate(b: Bundle?) {
+        super.onCreate(b)
+
+        tts = TextToSpeech(this, this)
+
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(35, 70, 35, 35)
+        }
+
+        output = TextView(this).apply {
+            text = "JARVIS AI ONLINE"
+            textSize = 22f
+        }
+
+        val button = Button(this).apply {
+            text = "🎙 TALK TO JARVIS"
+            setOnClickListener { listen() }
+        }
+
+        layout.addView(output)
+        layout.addView(button)
+        setContentView(layout)
     }
-  }
 
-  private fun askClaude(text: String): JSONObject {
-    history.put(JSONObject().put("role","user").put("content",text))
-    val body = JSONObject().put("model","claude-sonnet-5-5").put("max_tokens",500)
-      .put("system",SYSTEM).put("messages",history)
-    val c = URL("https://api.anthropic.com/v1/messages").openConnection() as HttpURLConnection
-    c.requestMethod = "POST"; c.doOutput = true
-    c.setRequestProperty("x-api-key", BuildConfig.API_KEY)
-    c.setRequestProperty("anthropic-version","2023-06-01")
-    c.setRequestProperty("content-type","application/json")
-    c.outputStream.write(body.toString().toByteArray())
-    val stream = if (c.responseCode < 300) c.inputStream else c.errorStream
-    val resp = JSONObject(stream.bufferedReader().readText())
-    val reply = resp.getJSONArray("content").getJSONObject(0).getString("text")
-      .removePrefix("```json").removeSuffix("```").trim()
-    history.put(JSONObject().put("role","assistant").put("content",reply))
-    return JSONObject(reply)
-  }
+    override fun onInit(status: Int) {}
 
-  private fun act(j: JSONObject) {
-    val say = j.optString("say")
-    runOnUiThread { out.text = say }
-    tts.speak(say, TextToSpeech.QUEUE_FLUSH, null, "j")
-    when (j.optString("action")) {
-      "open_app" -> openApp(j.optString("target"))
-      "call" -> startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + j.optString("target"))))
-      "sms" -> startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + j.optString("target")))
-        .putExtra("sms_body", j.optString("text")))
-      "alarm" -> startActivity(Intent(AlarmClock.ACTION_SET_ALARM)
-        .putExtra(AlarmClock.EXTRA_HOUR, j.optInt("hour"))
-        .putExtra(AlarmClock.EXTRA_MINUTES, j.optInt("minute"))
-        .putExtra(AlarmClock.EXTRA_SKIP_UI, true))
+    private fun listen() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+        intent.putExtra(
+            RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+            RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+        )
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+        startActivityForResult(intent, 1)
     }
-  }
 
-  private fun openApp(name: String) {
-    val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-    val m = packageManager.queryIntentActivities(i, 0)
-      .firstOrNull { it.loadLabel(packageManager).toString().contains(name, true) } ?: return
-    startActivity(packageManager.getLaunchIntentForPackage(m.activityInfo.packageName))
-  }
+    override fun onActivityResult(
+        requestCode: Int,
+        resultCode: Int,
+        data: Intent?
+    ) {
+        super.onActivityResult(requestCode, resultCode, data)
+
+        if (requestCode == 1 && resultCode == RESULT_OK) {
+            val message = data?.getStringArrayListExtra(
+                RecognizerIntent.EXTRA_RESULTS
+            )?.firstOrNull() ?: return
+
+            output.text = "You: $message"
+
+            thread {
+                try {
+                    val response = askClaude(message)
+                    runOnUiThread { act(response) }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        output.text = "Error: ${e.message}"
+                    }
+                }
+            }
+        }
+    }
+
+    private fun askClaude(message: String): JSONObject {
+        history.put(
+            JSONObject()
+                .put("role", "user")
+                .put("content", message)
+        )
+
+        val body = JSONObject()
+            .put("model", "claude-sonnet-4-5")
+            .put("max_tokens", 500)
+            .put("system", SYSTEM)
+            .put("messages", history)
+
+        val connection = URL(
+            "https://api.anthropic.com/v1/messages"
+        ).openConnection() as HttpURLConnection
+
+        connection.requestMethod = "POST"
+        connection.doOutput = true
+
+        connection.setRequestProperty(
+            "x-api-key",
+            BuildConfig.API_KEY
+        )
+        connection.setRequestProperty(
+            "anthropic-version",
+            "2023-06-01"
+        )
+        connection.setRequestProperty(
+            "content-type",
+            "application/json"
+        )
+
+        connection.outputStream.use {
+            it.write(body.toString().toByteArray())
+        }
+
+        val stream = if (connection.responseCode < 300) {
+            connection.inputStream
+        } else {
+            connection.errorStream
+        }
+
+        val response = JSONObject(
+            stream.bufferedReader().use { it.readText() }
+        )
+
+        if (connection.responseCode >= 300) {
+            throw Exception(response.optString("error"))
+        }
+
+        val answer = response.getJSONArray("content")
+            .getJSONObject(0)
+            .getString("text")
+            .replace("```json", "")
+            .replace("```", "")
+            .trim()
+
+        history.put(
+            JSONObject()
+                .put("role", "assistant")
+                .put("content", answer)
+        )
+
+        return JSONObject(answer)
+    }
+
+    private fun act(data: JSONObject) {
+        val say = data.optString("say", "Yes Sir.")
+
+        output.text = say
+        tts.speak(say, TextToSpeech.QUEUE_FLUSH, null, "jarvis")
+
+        when (data.optString("action")) {
+            "open_app" -> openApp(data.optString("target"))
+
+            "call" -> {
+                startActivity(
+                    Intent(
+                        Intent.ACTION_DIAL,
+                        Uri.parse("tel:" + data.optString("target"))
+                    )
+                )
+            }
+
+            "sms" -> {
+                startActivity(
+                    Intent(
+                        Intent.ACTION_SENDTO,
+                        Uri.parse("smsto:" + data.optString("target"))
+                    ).putExtra("sms_body", data.optString("text"))
+                )
+            }
+        }
+    }
+
+    private fun openApp(name: String) {
+        val intent = Intent(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_LAUNCHER)
+
+        val app = packageManager.queryIntentActivities(intent, 0)
+            .firstOrNull {
+                it.loadLabel(packageManager)
+                    .toString().contains(name, true)
+            }
+
+        val launch = app?.activityInfo?.packageName?.let {
+            packageManager.getLaunchIntentForPackage(it)
+        }
+
+        if (launch != null) {
+            startActivity(launch)
+        } else {
+            Toast.makeText(
+                this,
+                "App not found",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    override fun onDestroy() {
+        tts.stop()
+        tts.shutdown()
+        super.onDestroy()
+    }
 }
