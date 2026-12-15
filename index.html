@@ -1,316 +1,91 @@
-
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>JARVIS AI</title>
-
-<style>
-*{box-sizing:border-box}
-
-body{
- margin:0;
- min-height:100vh;
- padding:20px;
- display:flex;
- align-items:center;
- justify-content:center;
- background:radial-gradient(circle,#123b59,#050b13 75%);
- color:#d8f6ff;
- font-family:Arial,sans-serif;
-}
-
-.panel{
- width:100%;
- max-width:440px;
- text-align:center;
- padding:28px 20px;
- border:1px solid #168bc0;
- border-radius:24px;
- background:#071522;
- box-shadow:0 0 35px #008cff55;
-}
-
-h1{
- letter-spacing:7px;
- color:#39caff;
-}
-
-.circle{
- width:145px;
- height:145px;
- border-radius:50%;
- border:3px solid #26caff;
- margin:25px auto;
- display:grid;
- place-items:center;
- box-shadow:0 0 30px #00aaff88;
-}
-
-.core{
- width:85px;
- height:85px;
- border-radius:50%;
- background:radial-gradient(circle,#fff,#159acb 55%,#06314f);
- box-shadow:0 0 30px #20caff;
-}
-
-button,select{
- padding:14px 20px;
- border-radius:30px;
- border:1px solid #28bfff;
- background:#092b43;
- color:white;
- font-size:16px;
- margin:7px;
-}
-
-#out{
- margin:20px 0;
- padding:16px;
- min-height:65px;
- border:1px solid #155477;
- border-radius:12px;
- overflow-wrap:anywhere;
-}
-
-small{color:#79a9c0}
-</style>
-</head>
-
-<body>
-
-<div class="panel">
-
-<p>SYSTEM ONLINE</p>
-<h1>J.A.R.V.I.S</h1>
-
-<div class="circle">
-<div class="core"></div>
-</div>
-
-<p id="status">Ready, Sir.</p>
-
-<select id="language">
-<option value="en-IN">English</option>
-<option value="ta-IN">Tamil</option>
-</select>
-
-<br>
-
-<button id="talk">🎙 Speak</button>
-<button id="stop">■ Stop</button>
-
-<div id="out">Awaiting your command...</div>
-
-<small>PERSONAL AI ASSISTANT</small>
-
-</div>
-
-<script>
-
-const out=document.getElementById("out");
-const status=document.getElementById("status");
-const language=document.getElementById("language");
-
-const SR=window.SpeechRecognition||
-window.webkitSpeechRecognition;
-
-let rec=null;
-
-function speak(message){
- const u=new SpeechSynthesisUtterance(message);
- u.lang=language.value;
- speechSynthesis.cancel();
- speechSynthesis.speak(u);
-}
-
-const apps=[
- {
-  names:["whatsapp","வாட்ஸ்அப்","வாட்ஸ் அப்"],
-  url:"https://www.whatsapp.com/",
-  label:"WhatsApp"
- },
- {
-  names:["instagram","இன்ஸ்டாகிராம்"],
-  url:"https://www.instagram.com/",
-  label:"Instagram"
- },
- {
-  names:["gmail","email","mail","ஜிமெயில்","மெயில்"],
-  url:"https://mail.google.com/",
-  label:"Gmail"
- },
- {
-  names:["twitter","x app","ட்விட்டர்"],
-  url:"https://x.com/",
-  label:"X / Twitter"
- },
- {
-  names:["youtube","யூடியூப்"],
-  url:"https://www.youtube.com/",
-  label:"YouTube"
- },
- {
-  names:["facebook","ஃபேஸ்புக்"],
-  url:"https://www.facebook.com/",
-  label:"Facebook"
- },
- {
-  names:["telegram","டெலிகிராம்"],
-  url:"https://web.telegram.org/",
-  label:"Telegram"
- },
- {
-  names:["snapchat","ஸ்னாப்சாட்"],
-  url:"https://www.snapchat.com/",
-  label:"Snapchat"
- },
- {
-  names:["chrome","குரோம்"],
-  url:"https://www.google.com/",
-  label:"Chrome / Google"
- },
- {
-  names:["google","கூகுள்"],
-  url:"https://www.google.com/",
-  label:"Google"
- }
-];
-
-function handleCommand(command){
-
- const cmd=command.toLowerCase().trim();
-
- out.textContent="You said: "+command;
-
- const app=apps.find(item=>
-  item.names.some(name=>cmd.includes(name))
- );
-
- if(app){
-
-  const message=language.value==="ta-IN"
-   ?app.label+" திறக்கப்படுகிறது"
-   :"Opening "+app.label;
-
-  status.textContent="Opening "+app.label;
-
-  speak(message);
-
-  setTimeout(()=>{
-   window.location.href=app.url;
-  },500);
-
-  return;
- }
-
- if(cmd.includes("hello")||cmd.includes("வணக்கம்")){
-
-  status.textContent="Online";
-
-  speak(language.value==="ta-IN"
-   ?"வணக்கம் ஐயா. நான் தயார்."
-   :"Hello Sir. JARVIS is ready.");
-
-  return;
- }
-
- if(cmd.includes("time")||cmd.includes("நேரம்")){
-
-  const time=new Date().toLocaleTimeString();
-
-  out.textContent="Time: "+time;
-
-  speak("The time is "+time);
-
-  return;
- }
-
- if(cmd.includes("date")||cmd.includes("தேதி")){
-
-  const date=new Date().toLocaleDateString();
-
-  out.textContent="Date: "+date;
-
-  speak("Today's date is "+date);
-
-  return;
- }
-
- status.textContent="Command received";
-
- speak(language.value==="ta-IN"
-  ?"மன்னிக்கவும். இந்த கட்டளை இன்னும் எனக்குத் தெரியவில்லை."
-  :"Sorry Sir. I don't understand that command yet.");
-
-}
-
-if(!SR){
-
- status.textContent="Use Chrome browser";
-
- out.textContent="Speech recognition unavailable.";
-
- document.getElementById("talk").disabled=true;
-
-}else{
-
- rec=new SR();
-
- rec.continuous=false;
- rec.interimResults=false;
-
- rec.onstart=()=>{
-  status.textContent="Listening...";
-  out.textContent="Listening, Sir...";
- };
-
- rec.onresult=(e)=>{
-  const command=e.results[0][0].transcript;
-  handleCommand(command);
- };
-
- rec.onerror=(e)=>{
-  status.textContent="Mic error: "+e.error;
- };
-
- rec.onend=()=>{
-  if(status.textContent==="Listening...")
-   status.textContent="Ready, Sir.";
- };
-
-}
-
-document.getElementById("talk").onclick=()=>{
-
- if(rec){
-
-  rec.lang=language.value;
-
-  try{
-   rec.start();
-  }catch(e){
-   status.textContent="Please try again";
+package com.jarvis.app
+
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.provider.AlarmClock
+import android.speech.RecognizerIntent
+import android.speech.tts.TextToSpeech
+import android.widget.*
+import org.json.*
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlin.concurrent.thread
+
+class MainActivity : Activity(), TextToSpeech.OnInitListener {
+  private lateinit var tts: TextToSpeech
+  private lateinit var out: TextView
+  private val history = JSONArray()
+
+  private val SYSTEM = """You are JARVIS, a witty, respectful phone assistant for Android.
+Reply ONLY with JSON: {"say":"short spoken reply","action":"none|open_app|call|sms|alarm","target":"app name or phone number","text":"sms text","hour":0,"minute":0}"""
+
+  override fun onCreate(b: Bundle?) {
+    super.onCreate(b)
+    tts = TextToSpeech(this, this)
+    val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40,80,40,40) }
+    out = TextView(this).apply { text = "Ready, boss."; textSize = 18f }
+    val btn = Button(this).apply { text = "🎙 Speak"; setOnClickListener { listen() } }
+    box.addView(btn); box.addView(out); setContentView(box)
   }
 
- }
+  override fun onInit(s: Int) {}
 
-};
+  private fun listen() {
+    startActivityForResult(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+      .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+      .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN"), 1)
+  }
 
-document.getElementById("stop").onclick=()=>{
+  override fun onActivityResult(rc: Int, res: Int, d: Intent?) {
+    super.onActivityResult(rc, res, d)
+    val said = d?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull() ?: return
+    out.text = "You: $said"
+    thread {
+      try { act(askClaude(said)) }
+      catch (e: Exception) { runOnUiThread { out.text = "Error: ${e.message}" } }
+    }
+  }
 
- if(rec)rec.stop();
+  private fun askClaude(text: String): JSONObject {
+    history.put(JSONObject().put("role","user").put("content",text))
+    val body = JSONObject().put("model","claude-sonnet-5-5").put("max_tokens",500)
+      .put("system",SYSTEM).put("messages",history)
+    val c = URL("https://api.anthropic.com/v1/messages").openConnection() as HttpURLConnection
+    c.requestMethod = "POST"; c.doOutput = true
+    c.setRequestProperty("x-api-key", BuildConfig.API_KEY)
+    c.setRequestProperty("anthropic-version","2023-06-01")
+    c.setRequestProperty("content-type","application/json")
+    c.outputStream.write(body.toString().toByteArray())
+    val stream = if (c.responseCode < 300) c.inputStream else c.errorStream
+    val resp = JSONObject(stream.bufferedReader().readText())
+    val reply = resp.getJSONArray("content").getJSONObject(0).getString("text")
+      .removePrefix("```json").removeSuffix("```").trim()
+    history.put(JSONObject().put("role","assistant").put("content",reply))
+    return JSONObject(reply)
+  }
 
- speechSynthesis.cancel();
+  private fun act(j: JSONObject) {
+    val say = j.optString("say")
+    runOnUiThread { out.text = say }
+    tts.speak(say, TextToSpeech.QUEUE_FLUSH, null, "j")
+    when (j.optString("action")) {
+      "open_app" -> openApp(j.optString("target"))
+      "call" -> startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + j.optString("target"))))
+      "sms" -> startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + j.optString("target")))
+        .putExtra("sms_body", j.optString("text")))
+      "alarm" -> startActivity(Intent(AlarmClock.ACTION_SET_ALARM)
+        .putExtra(AlarmClock.EXTRA_HOUR, j.optInt("hour"))
+        .putExtra(AlarmClock.EXTRA_MINUTES, j.optInt("minute"))
+        .putExtra(AlarmClock.EXTRA_SKIP_UI, true))
+    }
+  }
 
- status.textContent="Standby, Sir.";
-
-};
-
-</script>
-
-</body>
-</html>
-
+  private fun openApp(name: String) {
+    val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    val m = packageManager.queryIntentActivities(i, 0)
+      .firstOrNull { it.loadLabel(packageManager).toString().contains(name, true) } ?: return
+    startActivity(packageManager.getLaunchIntentForPackage(m.activityInfo.packageName))
+  }
+}
