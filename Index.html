@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jarvis</title>
+<style>
+body{font-family:sans-serif;background:#111;color:#eee;text-align:center;padding:30px}
+button{font-size:22px;padding:20px 40px;border-radius:40px;border:none;background:#2d8cff;color:#fff}
+#out{margin-top:30px;font-size:20px}
+</style>
+</head>
+<body>
+<h1>Jarvis</h1>
+<button id="talk">Tap and speak</button>
+<div id="out">Ready</div>
+<script>
+const out = document.getElementById('out');
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (!SR) { out.textContent = 'Speech recognition not supported. Use Chrome.'; }
+const rec = new SR();
+rec.lang = 'ta-IN';
+rec.interimResults = false;
+rec.onstart = () => out.textContent = 'Listening...';
+rec.onerror = e => out.textContent = 'Mic error: ' + e.error;
+rec.onresult = e => {
+  const text = e.results[0][0].transcript;
+  out.textContent = 'You said: ' + text;
+  const u = new SpeechSynthesisUtterance('You said ' + text);
+  speechSynthesis.speak(u);
+};
+document.getElementById('talk').onclick = () => rec.start();
+</script>
+</body>
+  </html>
