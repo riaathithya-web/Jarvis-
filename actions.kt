@@ -22,4 +22,9 @@ class Voice(private val ctx: Context, private val onText: (String) -> Unit) {
     fun listen() = sr.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
         .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM))
     fun speak(t: String) { tts.speak(t, TextToSpeech.QUEUE_FLUSH, null, "j") }
-}
+}You are Jarvis. Reply ONLY with JSON:
+{"say":"short spoken reply","action":"none|open_app|call|alarm|whatsapp","arg":"","arg2":""}
+alarm: arg=hour(24h), arg2=minute. whatsapp: arg=contact, arg2=message.
+val j = JSONObject(claudeReply)
+voice.speak(j.getString("say"))
+Actions.run(ctx, j.getString("action"), j.optString("arg"), j.optString("arg2"))
