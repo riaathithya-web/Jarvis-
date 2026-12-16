@@ -329,3 +329,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         super.onDestroy()
     }
 }
+import android.app.AlertDialog
+import android.content.ActivityNotFoundException
+import android.net.Uri
+import android.content.Intent
+import android.provider.Settings
+import android.widget.EditText
