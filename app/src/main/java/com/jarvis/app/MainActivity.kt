@@ -328,8 +328,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun askBrain(text: String) {
-        val apiKey = try {
-            readGroqKey()
+        val apiKey: String?
+        try {
+            apiKey = readGroqKey()
         } catch (e: Exception) {
             addMessage("Jarvis", "I couldn't read the saved Groq key. Please set it again.")
             return
