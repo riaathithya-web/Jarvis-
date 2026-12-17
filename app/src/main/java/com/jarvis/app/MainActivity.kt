@@ -9,7 +9,9 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.provider.AlarmClock
+import android.provider.CalendarContract
 import android.provider.ContactsContract
+import android.provider.Telephony
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.speech.RecognizerIntent
@@ -106,8 +108,13 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             text = "ENGLISH"
             setOnClickListener { cycleVoiceLanguage() }
         }
+        val permissionButton = Button(this).apply {
+            text = "PERMISSIONS"
+            setOnClickListener { showPermissionSettings() }
+        }
         settings.addView(keyButton, LinearLayout.LayoutParams(0, -2, 1f))
         settings.addView(languageButton, LinearLayout.LayoutParams(0, -2, 1f))
+        settings.addView(permissionButton, LinearLayout.LayoutParams(0, -2, 1f))
 
         messageScroll = ScrollView(this)
         messages = LinearLayout(this).apply {
@@ -342,6 +349,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             RegexOption.IGNORE_CASE
         ).find(raw.trim())
         val msg = englishMessage ?: tamilMessage
+        val smsMessage = Regex(
+            "^(?:send )?(?:sms|text)\\s+(.+?)\\s+(?:saying|that says|with)\\s+(.+)$",
+            RegexOption.IGNORE_CASE
+        ).find(raw.trim())
 
         if (pendingAction != null) {
             when {
@@ -364,6 +375,16 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 )
             isTicketRequest(c) -> prepareTicketSearch(raw)
             msg != null -> prepareWhatsApp(msg.groupValues[1], msg.groupValues[2])
+            smsMessage != null -> prepareSms(smsMessage.groupValues[1], smsMessage.groupValues[2])
+            c.contains("unread") && (c.contains("message") || c.contains("sms")) -> readRecentSms()
+            c.contains("notification") -> summarizeNotifications()
+            c.contains("near ") || c.contains("nearby") || c.contains("அருகில்") ->
+                searchNearby(raw)
+            c.contains("open calendar") || c.contains("calendar திற") -> openCalendar()
+            c.contains("open photos") || c.contains("open gallery") || c.contains("புகைப்பட") ->
+                openPhotos()
+            c.contains("open files") || c.contains("file manager") || c.contains("கோப்பு") ->
+                openFiles()
             c.startsWith("open ") || c.startsWith("திற ") ->
                 openApp(c.removePrefix("open ").removePrefix("the ").removePrefix("திற ").trim())
             c.startsWith("call ") || c.startsWith("அழை ") || c.startsWith("கூப்பிடு ") ->
@@ -480,6 +501,163 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             "alarm" -> setAlarm(action.hour, action.minute)
             "timer" -> setTimer(action.seconds)
             "tickets" -> openTicketSearch(action.content)
+            "sms" -> openSmsDraft(action.target, action.content)
+        }
+    }
+
+    private fun prepareSms(who: String, text: String) {
+        val digits = who.filter { it.isDigit() }
+        val number = if (digits.length >= 5) digits else findNumber(who)?.filter { it.isDigit() }
+        if (number.isNullOrBlank()) {
+            addMessage("Jarvis", "I couldn't find $who. Use a phone number or grant Contacts access.", speakMessage = inputWasVoice)
+            return
+        }
+        pendingAction = PendingAction("sms", target = who, content = "$number|$text")
+        addMessage("Jarvis", "SMS draft for $who: “$text”. Say yes to open it; you must tap Send.", speakMessage = inputWasVoice)
+    }
+
+    private fun openSmsDraft(target: String, payload: String) {
+        val parts = payload.split("|", limit = 2)
+        if (parts.size != 2) return
+        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:${parts[0]}")).apply {
+            putExtra("sms_body", parts[1])
+        }
+        try {
+            startActivity(intent)
+            addMessage("Jarvis", "SMS draft opened. Review it and tap Send.", speakMessage = inputWasVoice)
+        } catch (e: Exception) {
+            addMessage("Jarvis", "No SMS app could open the draft.", speakMessage = inputWasVoice)
+        }
+    }
+
+    private fun readRecentSms() {
+        if (checkSelfPermission(Manifest.permission.READ_SMS) != granted) {
+            requestPermissions(arrayOf(Manifest.permission.READ_SMS), 4)
+            return
+        }
+        val projection = arrayOf(
+            Telephony.Sms.ADDRESS,
+            Telephony.Sms.BODY,
+            Telephony.Sms.DATE
+        )
+        val rows = mutableListOf<String>()
+        contentResolver.query(
+            Telephony.Sms.Inbox.CONTENT_URI,
+            projection,
+            null,
+            null,
+            "${Telephony.Sms.DATE} DESC"
+        )?.use { cursor ->
+            var count = 0
+            while (cursor.moveToNext() && count < 5) {
+                val address = cursor.getString(0).orEmpty()
+                val body = cursor.getString(1).orEmpty().replace(Regex("\\s+"), " ")
+                rows.add("$address: $body")
+                count++
+            }
+        }
+        val summary = if (rows.isEmpty()) "No recent SMS found." else rows.joinToString("\n")
+        addMessage("Jarvis", summary, speakMessage = inputWasVoice)
+    }
+
+    private fun summarizeNotifications() {
+        if (!isNotificationListenerEnabled()) {
+            startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"))
+            addMessage("Jarvis", "Enable Jarvis in Notification access, then ask me again.", speakMessage = inputWasVoice)
+            return
+        }
+        val saved = preferences.getString("notifications", "[]") ?: "[]"
+        val list = try { JSONArray(saved) } catch (_: Exception) { JSONArray() }
+        val rows = mutableListOf<String>()
+        for (index in (list.length() - 8).coerceAtLeast(0) until list.length()) {
+            val item = list.getJSONObject(index)
+            val title = item.optString("title")
+            val text = item.optString("text")
+            if (title.isNotBlank() || text.isNotBlank()) rows.add("$title: $text")
+        }
+        val summary = if (rows.isEmpty()) "No saved notifications yet." else rows.distinct().joinToString("\n")
+        addMessage("Jarvis", summary, speakMessage = inputWasVoice)
+    }
+
+    private fun isNotificationListenerEnabled(): Boolean {
+        val enabled = android.provider.Settings.Secure.getString(
+            contentResolver,
+            "enabled_notification_listeners"
+        ).orEmpty()
+        return enabled.split(":").any { it.endsWith("/com.jarvis.app.JarvisNotificationListener") }
+    }
+
+    private fun searchNearby(request: String) {
+        val place = request
+            .replace(Regex("(?i)^find|(?i)^search|(?i)^nearby|(?i)near me|(?i)அருகில்"), "")
+            .trim()
+            .ifBlank { "places" }
+        val uri = Uri.parse("https://www.google.com/maps/search/${Uri.encode("$place near me")}")
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, uri))
+            addMessage("Jarvis", "Nearby $place search opened in Maps.", speakMessage = inputWasVoice)
+        } catch (e: Exception) {
+            addMessage("Jarvis", "Maps couldn't open.", speakMessage = inputWasVoice)
+        }
+    }
+
+    private fun openCalendar() {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW).setData(CalendarContract.CONTENT_URI))
+            addMessage("Jarvis", "Calendar opened.", speakMessage = inputWasVoice)
+        } catch (e: Exception) {
+            addMessage("Jarvis", "No calendar app is available.", speakMessage = inputWasVoice)
+        }
+    }
+
+    private fun openPhotos() {
+        val intent = Intent(Intent.ACTION_VIEW).setType("image/*")
+        try {
+            startActivity(intent)
+            addMessage("Jarvis", "Photo gallery opened.", speakMessage = inputWasVoice)
+        } catch (e: Exception) {
+            addMessage("Jarvis", "No photo app is available.", speakMessage = inputWasVoice)
+        }
+    }
+
+    private fun openFiles() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        try {
+            startActivity(intent)
+            addMessage("Jarvis", "File chooser opened.", speakMessage = inputWasVoice)
+        } catch (e: Exception) {
+            addMessage("Jarvis", "No file chooser is available.", speakMessage = inputWasVoice)
+        }
+    }
+
+    private fun showPermissionSettings() {
+        val missing = buildList {
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != granted) add("microphone")
+            if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != granted) add("contacts")
+            if (checkSelfPermission(Manifest.permission.READ_SMS) != granted) add("SMS")
+            if (checkSelfPermission(Manifest.permission.READ_CALENDAR) != granted) add("calendar")
+            if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != granted) add("location")
+        }
+        if (missing.isEmpty()) {
+            addMessage("Jarvis", "Basic device permissions are granted. Notification access is separate.", speakMessage = inputWasVoice)
+        } else {
+            val code = 5
+            requestPermissions(
+                missing.map {
+                    when (it) {
+                        "microphone" -> Manifest.permission.RECORD_AUDIO
+                        "contacts" -> Manifest.permission.READ_CONTACTS
+                        "SMS" -> Manifest.permission.READ_SMS
+                        "calendar" -> Manifest.permission.READ_CALENDAR
+                        "location" -> Manifest.permission.ACCESS_FINE_LOCATION
+                        else -> Manifest.permission.READ_CONTACTS
+                    }
+                }.distinct().toTypedArray(),
+                code
+            )
         }
     }
 
@@ -763,6 +941,18 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             3 -> {
                 if (grantResults.firstOrNull() == granted) listen()
                 else addMessage("Jarvis", "Microphone access is needed for voice input.")
+            }
+            4 -> {
+                if (grantResults.firstOrNull() == granted) readRecentSms()
+                else addMessage("Jarvis", "SMS access wasn't granted. Enable it in Android app permissions.")
+            }
+            5 -> {
+                val denied = grantResults.any { it != granted }
+                if (denied) {
+                    addMessage("Jarvis", "Some permissions weren't granted. Open Android Settings for the remaining access.")
+                } else {
+                    addMessage("Jarvis", "Requested device permissions were granted.")
+                }
             }
         }
     }
