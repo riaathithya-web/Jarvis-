@@ -340,7 +340,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             return
         }
         sendButton.isEnabled = false
-        thinkingBubble =         thinkingBubble = addMessage("Jarvis", "Thinking...", speakMessage = false)
+        thinkingBubble = addMessage("Jarvis", "Thinking...", speakMessage = false)
         history.put(JSONObject().put("role", "user").put("content", text))
         Thread {
             try {
