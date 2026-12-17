@@ -35,14 +35,28 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 class MainActivity : Activity(), TextToSpeech.OnInitListener {
+    private data class PendingAction(
+        val type: String,
+        val target: String = "",
+        val content: String = "",
+        val hour: Int = 0,
+        val minute: Int = 0,
+        val seconds: Int = 0
+    )
 
     private lateinit var tts: TextToSpeech
     private lateinit var messages: LinearLayout
     private lateinit var messageScroll: ScrollView
     private lateinit var composer: EditText
     private lateinit var sendButton: Button
+    private lateinit var reactor: ArcReactorView
+    private lateinit var stateLabel: TextView
+    private lateinit var languageButton: Button
     private var thinkingBubble: TextView? = null
     private var pendingPermissionCommand: String? = null
+    private var pendingAction: PendingAction? = null
+    private var voiceLanguage = "en-IN"
+    private var inputWasVoice = false
     private val history = JSONArray()
     private val granted = PackageManager.PERMISSION_GRANTED
     private val keyAlias = "jarvis_groq_key"
@@ -63,6 +77,24 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             setTextColor(Color.CYAN)
             gravity = Gravity.CENTER
         }
+        val poweredBy = TextView(this).apply {
+            text = "POWERED BY AATHI BHAI"
+            textSize = 11f
+            setTextColor(Color.LTGRAY)
+            gravity = Gravity.CENTER
+        }
+        reactor = ArcReactorView(this)
+        reactor.onLowBatteryMode = {
+            Toast.makeText(this, "Animation simplified to save battery.", Toast.LENGTH_LONG).show()
+        }
+        val reactorLayout = LinearLayout.LayoutParams(-1, dp(170))
+        stateLabel = TextView(this).apply {
+            text = ""
+            textSize = 13f
+            setTextColor(Color.CYAN)
+            gravity = Gravity.CENTER
+            minHeight = dp(24)
+        }
         val settings = LinearLayout(this).apply {
             gravity = Gravity.CENTER
         }
@@ -70,7 +102,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             text = "SET GROQ KEY"
             setOnClickListener { showGroqKeyDialog() }
         }
+        languageButton = Button(this).apply {
+            text = "ENGLISH"
+            setOnClickListener { cycleVoiceLanguage() }
+        }
         settings.addView(keyButton, LinearLayout.LayoutParams(0, -2, 1f))
+        settings.addView(languageButton, LinearLayout.LayoutParams(0, -2, 1f))
 
         messageScroll = ScrollView(this)
         messages = LinearLayout(this).apply {
@@ -103,36 +140,134 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
 
         layout.addView(title)
+        layout.addView(poweredBy)
+        layout.addView(reactor, reactorLayout)
+        layout.addView(stateLabel)
         layout.addView(settings)
         layout.addView(messageScroll, LinearLayout.LayoutParams(-1, 0, 1f))
         layout.addView(inputRow)
         setContentView(layout)
-        addMessage("Jarvis", "I'm online. Add your Groq API key to start chatting. I can help with phone actions and find ticket booking options; you'll review and complete bookings yourself.")
+        restoreConversation()
+        reactor.postDelayed({ reactor.setState(JarvisState.IDLE) }, 1800)
+        if (messages.childCount == 0) {
+            addMessage(
+                "Jarvis",
+                "JARVIS online. Powered by Aathi Bhai. At your service, boss. Add your Groq key to start chatting."
+            )
+        }
     }
 
     override fun onInit(result: Int) {
         if (result == TextToSpeech.SUCCESS) {
-            val englishVoices = tts.voices.orEmpty().filter { it.locale.language == "en" }
-            val maleVoice = englishVoices.firstOrNull {
-                it.locale.country == "IN" && it.name.contains("male", ignoreCase = true)
-            } ?: englishVoices.firstOrNull {
-                it.name.contains("male", ignoreCase = true)
-            }
-            if (maleVoice != null) {
-                tts.voice = maleVoice
-            } else {
-                tts.setLanguage(Locale("en", "IN"))
-            }
-            tts.setPitch(0.82f)
+            setVoiceFor("JARVIS online.")
             tts.setSpeechRate(0.92f)
+            speak("JARVIS online. Powered by Aathi Bhai. At your service, boss.")
         }
     }
 
+    private fun setVoiceFor(text: String) {
+        val language = when {
+            inputWasVoice -> voiceLanguage.substringBefore('-')
+            text.any { it in '\u0B80'..'\u0BFF' } -> "ta"
+            isTanglish(text) -> "ta"
+            else -> "en"
+        }
+        val country = "IN"
+        val voices = tts.voices.orEmpty().filter { it.locale.language == language }
+        val voice = voices.firstOrNull {
+            it.locale.country == country && it.name.contains("male", ignoreCase = true)
+        } ?: voices.firstOrNull { it.name.contains("male", ignoreCase = true) }
+        if (voice != null) {
+            tts.voice = voice
+        } else {
+            tts.setLanguage(Locale(language, country))
+        }
+        tts.setPitch(0.82f)
+    }
+
+    private fun isTanglish(text: String): Boolean {
+        val tamilWords = setOf(
+            "aama", "ama", "anna", "enna", "epdi", "eppadi", "illa", "iruka",
+            "irukku", "naan", "neenga", "pannu", "pannunga", "sari", "seri",
+            "sollu", "sollunga", "venum", "vanakkam", "yenna", "saptiya"
+        )
+        return text.lowercase(Locale.ROOT).split(Regex("[^a-z]+")).any { it in tamilWords }
+    }
+
+    private fun cycleVoiceLanguage() {
+        voiceLanguage = when (voiceLanguage) {
+            "en-IN" -> "ta-IN"
+            "ta-IN" -> "en-IN"
+            else -> "en-IN"
+        }
+        languageButton.text = if (voiceLanguage == "ta-IN") "தமிழ்" else "ENGLISH"
+        addMessage(
+            "Jarvis",
+            if (voiceLanguage == "ta-IN") "Tamil voice recognition selected." else "English voice recognition selected.",
+            speakMessage = false
+        )
+    }
+
+    private fun setIdleState() {
+        if (!::reactor.isInitialized) return
+        reactor.setState(JarvisState.IDLE)
+        stateLabel.text = ""
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun restoreConversation() {
+        val saved = preferences.getString("chat_history", null) ?: return
+        try {
+            val savedHistory = JSONArray(saved)
+            for (index in 0 until savedHistory.length()) {
+                val item = savedHistory.getJSONObject(index)
+                val role = item.getString("role")
+                val content = item.getString("content")
+                history.put(JSONObject().put("role", role).put("content", content))
+                renderMessage(if (role == "user") "You" else "Jarvis", content)
+            }
+        } catch (e: Exception) {
+            preferences.edit().remove("chat_history").apply()
+            Toast.makeText(this, "Saved chat history couldn't be read and was cleared.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun trimHistory() {
+        while (history.length() > 20) history.remove(0)
+    }
+
+    private fun renderMessage(speaker: String, text: String): TextView {
+        val bubble = TextView(this).apply {
+            this.text = "$speaker\n$text"
+            textSize = 16f
+            setTextColor(if (speaker == "You") Color.WHITE else Color.CYAN)
+            setBackgroundColor(if (speaker == "You") Color.rgb(25, 45, 58) else Color.rgb(12, 27, 38))
+            setPadding(16, 12, 16, 12)
+        }
+        messages.addView(bubble, LinearLayout.LayoutParams(-1, -2).apply {
+            setMargins(0, 6, 0, 6)
+        })
+        return bubble
+    }
+
     private fun speak(msg: String) {
-        if (::tts.isInitialized) tts.speak(msg, TextToSpeech.QUEUE_FLUSH, null, "j")
+        if (!::tts.isInitialized) return
+        setVoiceFor(msg)
+        reactor.setState(JarvisState.SPEAKING)
+        stateLabel.text = "Speaking"
+        tts.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) = Unit
+            override fun onDone(utteranceId: String?) = runOnUiThread { setIdleState() }
+            @Deprecated("Deprecated Android callback")
+            override fun onError(utteranceId: String?) = runOnUiThread { setIdleState() }
+        })
+        tts.speak(msg, TextToSpeech.QUEUE_FLUSH, null, "j")
     }
 
     private fun listen() {
+        reactor.setState(JarvisState.LISTENING)
+        stateLabel.text = "Listening"
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != granted) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 3)
             return
@@ -140,12 +275,13 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                 RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, voiceLanguage)
             putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak, boss")
         }
         try {
             startActivityForResult(i, 100)
         } catch (e: Exception) {
+            setIdleState()
             speak("Voice recognition is unavailable.")
         }
     }
@@ -153,12 +289,13 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     @Deprecated("Deprecated Android callback")
     override fun onActivityResult(req: Int, res: Int, data: Intent?) {
         super.onActivityResult(req, res, data)
+        setIdleState()
         if (req == 100 && res == RESULT_OK) {
             val text = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
                 ?.firstOrNull()
             if (text != null) {
                 composer.setText(text)
-                sendTypedMessage()
+                sendMessage(text, spoken = true)
             }
         }
     }
@@ -167,56 +304,246 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val text = composer.text.toString().trim()
         if (text.isEmpty()) return
         composer.text.clear()
-        addMessage("You", text)
+        sendMessage(text, spoken = false)
+    }
+
+    private fun sendMessage(text: String, spoken: Boolean) {
+        inputWasVoice = spoken
+        addMessage("You", text, speakMessage = false)
         handle(text)
     }
 
-    private fun addMessage(speaker: String, text: String, speakMessage: Boolean = speaker == "Jarvis"): TextView {
-        val bubble = TextView(this).apply {
-            this.text = "$speaker\n$text"
-            textSize = 16f
-            setTextColor(if (speaker == "You") Color.WHITE else Color.CYAN)
-            setBackgroundColor(if (speaker == "You") Color.rgb(25, 45, 58) else Color.rgb(12, 27, 38))
-            setPadding(16, 12, 16, 12)
+    private fun addMessage(
+        speaker: String,
+        text: String,
+        speakMessage: Boolean = speaker == "Jarvis",
+        persist: Boolean = true
+    ): TextView {
+        val bubble = renderMessage(speaker, text)
+        if (persist && (speaker == "You" || (speaker == "Jarvis" && text != "Thinking..."))) {
+            history.put(JSONObject().put("role", if (speaker == "You") "user" else "assistant").put("content", text))
+            trimHistory()
+            preferences.edit().putString("chat_history", history.toString()).apply()
         }
-        val params = LinearLayout.LayoutParams(-1, -2).apply {
-            setMargins(0, 6, 0, 6)
-        }
-        messages.addView(bubble, params)
         messageScroll.post { messageScroll.fullScroll(ScrollView.FOCUS_DOWN) }
-        if (speakMessage) speak(text)
+        if (speakMessage && inputWasVoice) speak(text)
         return bubble
     }
 
     private fun handle(raw: String) {
         val c = raw.lowercase(Locale.ROOT).trim()
             .replace("a.m.", "am").replace("p.m.", "pm")
-        val msg = Regex(
+        val englishMessage = Regex(
             "^(?:send (?:a )?(?:whatsapp )?message to|whatsapp|message|text)\\s+(.+?)\\s+(?:saying|that says|say)\\s+(.+)$",
             RegexOption.IGNORE_CASE
         ).find(raw.trim())
+        val tamilMessage = Regex(
+            "^(?:whatsapp|வாட்ஸ்அப்)\\s+(.+?)\\s+(?:க்கு\\s+)?(?:சொல்லு|எழுது|மெசேஜ்)\\s+(.+)$",
+            RegexOption.IGNORE_CASE
+        ).find(raw.trim())
+        val msg = englishMessage ?: tamilMessage
+
+        if (pendingAction != null) {
+            when {
+                isConfirmation(c) -> confirmPendingAction()
+                isCancellation(c) -> {
+                    pendingAction = null
+                    addMessage("Jarvis", "Cancelled.", speakMessage = inputWasVoice)
+                }
+                else -> addMessage("Jarvis", "Please confirm the pending action with yes, or cancel it.", speakMessage = inputWasVoice)
+            }
+            return
+        }
 
         when {
-            isTicketRequest(c) -> searchTickets(raw)
-            msg != null -> whatsapp(msg.groupValues[1], msg.groupValues[2])
-            c.startsWith("open ") ->
-                openApp(c.removePrefix("open ").removePrefix("the ").trim())
-            c.startsWith("call ") -> call(c.removePrefix("call ").trim())
-            c.contains("alarm") && Regex("\\d").containsMatchIn(c) -> alarm(c)
+            isCallHandlingRequest(c) ->
+                addMessage(
+                    "Jarvis",
+                    "Boss, Android doesn't give this app access to speak into an active phone call. I can't talk to the caller or monitor the call.",
+                    speakMessage = inputWasVoice
+                )
+            isTicketRequest(c) -> prepareTicketSearch(raw)
+            msg != null -> prepareWhatsApp(msg.groupValues[1], msg.groupValues[2])
+            c.startsWith("open ") || c.startsWith("திற ") ->
+                openApp(c.removePrefix("open ").removePrefix("the ").removePrefix("திற ").trim())
+            c.startsWith("call ") || c.startsWith("அழை ") || c.startsWith("கூப்பிடு ") ->
+                prepareCall(c.removePrefix("call ").removePrefix("அழை ").removePrefix("கூப்பிடு ").trim())
+            c.contains("timer") || c.contains("டைமர்") -> prepareTimer(c)
+            c.contains("remind me") || c.contains("நினைவூட்டு") ->
+                addMessage("Jarvis", "I can't create calendar reminders yet. I can set an alarm or timer.", speakMessage = inputWasVoice)
+            (c.contains("alarm") || c.contains("wake me") || c.contains("அலாரம்") ||
+                c.contains("எழுப்பு")) && Regex("\\d").containsMatchIn(c) -> prepareAlarm(c)
             else -> askBrain(raw)
+        }
+    }
+
+    private fun isConfirmation(command: String): Boolean =
+        Regex("^(yes|yeah|yep|confirm|send|do it|ஆம்|ஆமா|சரி|செய்|அனுப்பு)(\\b|\\s|$)")
+            .containsMatchIn(command)
+
+    private fun isCancellation(command: String): Boolean =
+        Regex("^(no|nope|cancel|stop|வேண்டாம்|இல்லை|நிறுத்து)(\\b|\\s|$)")
+            .containsMatchIn(command)
+
+    private fun isCallHandlingRequest(command: String): Boolean =
+        command.contains("hey you talk") || command.contains("hey nee pesu") ||
+            command.contains("nee pesu") || command.contains("நீ பேசு") ||
+            command.contains("கால் எடு") || command.contains("talk to caller")
+
+    private fun prepareCall(target: String) {
+        val digits = target.filter { it.isDigit() }
+        if (digits.length < 5 && checkSelfPermission(Manifest.permission.READ_CONTACTS) != granted) {
+            pendingPermissionCommand = "call $target"
+            requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 2)
+            return
+        }
+        val number = if (digits.length >= 5) digits else findNumber(target)
+        if (number == null) {
+            addMessage("Jarvis", "I couldn't find $target in your contacts. You can try the phone number.", speakMessage = inputWasVoice)
+            return
+        }
+        pendingAction = PendingAction("call", target = target, content = number)
+        addMessage("Jarvis", "Call $target? Say yes to open the dialer, or cancel.", speakMessage = inputWasVoice)
+    }
+
+    private fun prepareWhatsApp(who: String, text: String) {
+        var num = who.filter { it.isDigit() }
+        if (num.length < 5 && checkSelfPermission(Manifest.permission.READ_CONTACTS) != granted) {
+            pendingPermissionCommand = "whatsapp $who saying $text"
+            requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 2)
+            return
+        }
+        if (num.length < 5) num = findNumber(who)?.filter { it.isDigit() } ?: ""
+        if (num.isEmpty()) {
+            addMessage("Jarvis", "I couldn't find $who in your contacts.", speakMessage = inputWasVoice)
+            return
+        }
+        if (num.length == 10) num = "91$num"
+        pendingAction = PendingAction("whatsapp", target = num, content = text)
+        addMessage("Jarvis", "Draft for $who: “$text”. Say yes to open WhatsApp with this draft; you'll tap Send there.", speakMessage = inputWasVoice)
+    }
+
+    private fun prepareAlarm(command: String) {
+        val match = Regex("(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)?").find(command)
+        if (match == null) {
+            addMessage("Jarvis", "What time should I set the alarm for?", speakMessage = inputWasVoice)
+            return
+        }
+        var hour = match.groupValues[1].toInt()
+        val minute = match.groupValues[2].ifEmpty { "0" }.toInt()
+        val period = match.groupValues[3]
+        if (period == "pm" && hour in 1..11) hour += 12
+        if (period == "am" && hour == 12) hour = 0
+        if (hour !in 0..23 || minute !in 0..59) {
+            addMessage("Jarvis", "That isn't a valid time.", speakMessage = inputWasVoice)
+            return
+        }
+        pendingAction = PendingAction("alarm", hour = hour, minute = minute)
+        addMessage(
+            "Jarvis",
+            "Set an alarm for %02d:%02d? Say yes to confirm or cancel.".format(hour, minute),
+            speakMessage = inputWasVoice
+        )
+    }
+
+    private fun prepareTimer(command: String) {
+        val match = Regex("(\\d+)\\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)").find(command)
+        if (match == null) {
+            addMessage("Jarvis", "How long should the timer run?", speakMessage = inputWasVoice)
+            return
+        }
+        val amount = match.groupValues[1].toIntOrNull()
+        val unit = match.groupValues[2]
+        val multiplier = when {
+            unit.startsWith("hour") || unit.startsWith("hr") -> 3600
+            unit.startsWith("min") -> 60
+            else -> 1
+        }
+        val seconds = (amount ?: 0) * multiplier
+        if (seconds !in 1..86400) {
+            addMessage("Jarvis", "Please choose a timer between 1 second and 24 hours.", speakMessage = inputWasVoice)
+            return
+        }
+        pendingAction = PendingAction("timer", seconds = seconds)
+        addMessage("Jarvis", "Set a timer for ${match.value}? Say yes to confirm or cancel.", speakMessage = inputWasVoice)
+    }
+
+    private fun confirmPendingAction() {
+        val action = pendingAction ?: return
+        pendingAction = null
+        when (action.type) {
+            "call" -> {
+                addMessage("Jarvis", "Opening the dialer for ${action.target}. Confirm the call there.", speakMessage = inputWasVoice)
+                startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(action.content)}")))
+            }
+            "whatsapp" -> openWhatsAppDraft(action.target, action.content)
+            "alarm" -> setAlarm(action.hour, action.minute)
+            "timer" -> setTimer(action.seconds)
+            "tickets" -> openTicketSearch(action.content)
+        }
+    }
+
+    private fun openWhatsAppDraft(number: String, text: String) {
+        val uri = Uri.parse("https://wa.me/$number?text=${Uri.encode(text)}")
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, uri).setPackage("com.whatsapp"))
+            addMessage("Jarvis", "WhatsApp draft opened. Review it and tap Send when you're ready.", speakMessage = inputWasVoice)
+        } catch (e: Exception) {
+            addMessage("Jarvis", "WhatsApp isn't installed or couldn't open the draft.", speakMessage = inputWasVoice)
+        }
+    }
+
+    private fun setAlarm(hour: Int, minute: Int) {
+        val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+            putExtra(AlarmClock.EXTRA_HOUR, hour)
+            putExtra(AlarmClock.EXTRA_MINUTES, minute)
+            putExtra(AlarmClock.EXTRA_MESSAGE, "Jarvis alarm")
+            putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+        }
+        try {
+            startActivity(intent)
+            addMessage("Jarvis", "Alarm set for %02d:%02d.".format(hour, minute), speakMessage = inputWasVoice)
+        } catch (e: Exception) {
+            addMessage("Jarvis", "No alarm app is available to set that alarm.", speakMessage = inputWasVoice)
+        }
+    }
+
+    private fun setTimer(seconds: Int) {
+        val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+            putExtra(AlarmClock.EXTRA_LENGTH, seconds)
+            putExtra(AlarmClock.EXTRA_MESSAGE, "Jarvis timer")
+            putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+        }
+        try {
+            startActivity(intent)
+            addMessage("Jarvis", "Timer started for $seconds seconds.", speakMessage = inputWasVoice)
+        } catch (e: Exception) {
+            addMessage("Jarvis", "No timer app is available on this phone.", speakMessage = inputWasVoice)
         }
     }
 
     private fun isTicketRequest(command: String): Boolean {
         val asksToBook = Regex("\\b(book|booking|find|search|look for|show me|get me)\\b")
-            .containsMatchIn(command)
+            .containsMatchIn(command) || command.contains("பதிவு") ||
+            command.contains("டிக்கெட்")
         val ticketType = Regex(
             "\\b(tickets?|flights?|airfare|trains?|rail|buses?|coaches?|ferries?|movies?|cinema|concerts?|events?|shows?|sports?|museums?|attractions?|passes?)\\b"
-        ).containsMatchIn(command)
+        ).containsMatchIn(command) || command.contains("திரைப்பட") ||
+            command.contains("நிகழ்ச்சி") || command.contains("விமான") ||
+            command.contains("ரயில்") || command.contains("பேருந்து")
         return asksToBook && ticketType
     }
 
-    private fun searchTickets(request: String) {
+    private fun prepareTicketSearch(request: String) {
+        pendingAction = PendingAction("tickets", content = request)
+        addMessage(
+            "Jarvis",
+            "Search the web for ticket options for “$request”? Say yes to open results, or cancel.",
+            speakMessage = inputWasVoice
+        )
+    }
+
+    private fun openTicketSearch(request: String) {
         val query = "official booking options: $request"
         val intent = Intent(
             Intent.ACTION_VIEW,
@@ -224,9 +551,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         )
         try {
             startActivity(intent)
-            addMessage("Jarvis", "I opened ticket search results. Choose a trusted booking provider, then review the details and complete payment yourself.")
+            addMessage("Jarvis", "Search results are open. Compare providers and details; you must confirm and complete any booking or payment yourself.", speakMessage = inputWasVoice)
         } catch (e: Exception) {
-            addMessage("Jarvis", "I couldn't open a browser to search for tickets.")
+            addMessage("Jarvis", "I couldn't open a browser to search for tickets.", speakMessage = inputWasVoice)
         }
     }
 
@@ -241,10 +568,14 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             packageManager.getLaunchIntentForPackage(it.activityInfo.packageName)
         }
         if (i == null) {
-            speak("I could not find $name, boss.")
+            addMessage("Jarvis", "I couldn't find $name, boss.", speakMessage = inputWasVoice)
         } else {
-            speak("Opening $name, boss.")
-            startActivity(i)
+            try {
+                startActivity(i)
+                addMessage("Jarvis", "Opening $name, boss.", speakMessage = inputWasVoice)
+            } catch (e: Exception) {
+                addMessage("Jarvis", "I couldn't open $name.", speakMessage = inputWasVoice)
+            }
         }
     }
 
@@ -257,74 +588,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             arrayOf("%$name%"), null
         )?.use { if (it.moveToFirst()) return it.getString(0) }
         return null
-    }
-
-    private fun call(target: String) {
-        val digits = target.filter { it.isDigit() }
-        if (digits.length < 5 && checkSelfPermission(Manifest.permission.READ_CONTACTS) != granted) {
-            pendingPermissionCommand = "call $target"
-            requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 2)
-            return
-        }
-        val number = if (digits.length >= 5) digits else findNumber(target)
-        if (number == null) {
-            speak("I could not find $target in your contacts, boss.")
-            return
-        }
-        addMessage("Jarvis", "Opening the dialer for $target. Review the number and confirm the call.")
-        startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$number")))
-    }
-
-    private fun alarm(c: String) {
-        val m = Regex("(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)?").find(c)
-        if (m == null) {
-            speak("Please say the alarm time, boss.")
-            return
-        }
-        var hour = m.groupValues[1].toInt()
-        val minute = m.groupValues[2].ifEmpty { "0" }.toInt()
-        val period = m.groupValues[3]
-        if (period == "pm" && hour in 1..11) hour += 12
-        if (period == "am" && hour == 12) hour = 0
-        if (hour !in 0..23 || minute !in 0..59) {
-            speak("That is not a valid time, boss.")
-            return
-        }
-        val i = Intent(AlarmClock.ACTION_SET_ALARM).apply {
-            putExtra(AlarmClock.EXTRA_HOUR, hour)
-            putExtra(AlarmClock.EXTRA_MINUTES, minute)
-            putExtra(AlarmClock.EXTRA_MESSAGE, "Jarvis alarm")
-            putExtra(AlarmClock.EXTRA_SKIP_UI, true)
-        }
-        try {
-            startActivity(i)
-            speak("Alarm set for %d:%02d, boss.".format(hour, minute))
-        } catch (e: Exception) {
-            speak("No alarm app found.")
-        }
-    }
-
-    private fun whatsapp(who: String, text: String) {
-        var num = who.filter { it.isDigit() }
-        if (num.length < 5 && checkSelfPermission(Manifest.permission.READ_CONTACTS) != granted) {
-            pendingPermissionCommand = "whatsapp $who saying $text"
-            requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 2)
-            return
-        }
-        if (num.length < 5) num = findNumber(who)?.filter { it.isDigit() } ?: ""
-        if (num.isEmpty()) {
-            speak("I could not find $who, boss.")
-            return
-        }
-        if (num.length == 10) num = "91$num"
-        val uri = Uri.parse("https://wa.me/$num?text=${Uri.encode(text)}")
-        try {
-            startActivity(Intent(Intent.ACTION_VIEW, uri).setPackage("com.whatsapp"))
-        } catch (e: Exception) {
-            speak("WhatsApp is not installed, boss.")
-            return
-        }
-        addMessage("Jarvis", "WhatsApp is open with your message ready. Review it and tap Send when you're ready.")
     }
 
     private fun askBrain(text: String) {
@@ -341,21 +604,29 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
         sendButton.isEnabled = false
         thinkingBubble = addMessage("Jarvis", "Thinking...", speakMessage = false)
-        history.put(JSONObject().put("role", "user").put("content", text))
+        val speakReply = inputWasVoice
+        reactor.setState(JarvisState.THINKING)
+        stateLabel.text = "Thinking"
+        val context = JSONArray()
+        val firstMessage = (history.length() - 12).coerceAtLeast(0)
+        for (index in firstMessage until history.length()) context.put(history.get(index))
         Thread {
             try {
                 val msgs = JSONArray().put(
                     JSONObject().put("role", "system").put("content",
-                        "You are JARVIS, a helpful conversational assistant. " +
-                        "Answer naturally and clearly, using plain text. " +
-                        "You cannot see the user's phone contents or perform purchases. " +
-                        "For calls, messages, alarms, apps, or ticket bookings, explain that the user must review and confirm the action.")
+                        "You are JARVIS, the user's personal AI. Address them as boss. " +
+                        "Use a calm, confident, intelligent, concise tone; dry wit only when fitting. " +
+                        "Reply in the language used by the user: Tamil, English, or Tanglish; understand Tamil script and transliterated Tamil. " +
+                        "Be accurate, say when unsure, and tutor step by step when asked. " +
+                        "You have no access to device contents, live search, current booking inventory, calls, or other apps unless this app explicitly reports it. Never claim otherwise or invent results. " +
+                        "Never claim to send, post, delete, pay, book, or change settings. Tell the user this app cannot currently read private messages, Instagram DMs, notifications, files, photos, calendar, or location. " +
+                        "Keep answers concise. Use plain text.")
                 )
-                for (i in 0 until history.length()) msgs.put(history.get(i))
+                for (i in 0 until context.length()) msgs.put(context.get(i))
 
                 val body = JSONObject().apply {
                     put("model", "llama-3.3-70b-versatile")
-                    put("max_tokens", 800)
+                    put("max_tokens", 700)
                     put("messages", msgs)
                 }
                 val conn = (URL("https://api.groq.com/openai/v1/chat/completions")
@@ -376,21 +647,20 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 val reply = JSONObject(resp).getJSONArray("choices")
                     .getJSONObject(0).getJSONObject("message")
                     .getString("content").trim()
-                history.put(JSONObject().put("role", "assistant").put("content", reply))
-                while (history.length() > 10) { history.remove(0); history.remove(0) }
                 runOnUiThread {
                     sendButton.isEnabled = true
                     thinkingBubble?.let(messages::removeView)
                     thinkingBubble = null
-                    addMessage("Jarvis", reply)
+                    addMessage("Jarvis", reply, speakMessage = speakReply)
+                    setIdleState()
                 }
             } catch (e: Exception) {
-                history.remove(history.length() - 1)
                 runOnUiThread {
                     sendButton.isEnabled = true
                     thinkingBubble?.let(messages::removeView)
                     thinkingBubble = null
-                    addMessage("Jarvis", "I couldn't reach Groq: ${e.message ?: "connection error"}")
+                    addMessage("Jarvis", "I couldn't reach Groq. Check the key and internet connection.", speakMessage = speakReply)
+                    setIdleState()
                 }
             }
         }.start()
