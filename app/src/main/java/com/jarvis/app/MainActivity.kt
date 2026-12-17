@@ -112,8 +112,18 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     override fun onInit(result: Int) {
         if (result == TextToSpeech.SUCCESS) {
-            tts.setLanguage(Locale("en", "IN"))
-            tts.setPitch(0.85f)
+            val englishVoices = tts.voices.orEmpty().filter { it.locale.language == "en" }
+            val maleVoice = englishVoices.firstOrNull {
+                it.locale.country == "IN" && it.name.contains("male", ignoreCase = true)
+            } ?: englishVoices.firstOrNull {
+                it.name.contains("male", ignoreCase = true)
+            }
+            if (maleVoice != null) {
+                tts.voice = maleVoice
+            } else {
+                tts.setLanguage(Locale("en", "IN"))
+            }
+            tts.setPitch(0.82f)
             tts.setSpeechRate(0.92f)
         }
     }
