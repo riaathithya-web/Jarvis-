@@ -4,4 +4,4 @@
     android:accessibilityEventTypes="typeWindowStateChanged"
     android:accessibilityFeedbackType="feedbackGeneric"
     android:canRetrieveWindowContent="true"
-    android:packageNames="com.whatsapp"/>￼Enter
+    android:packageNames="com.whatsapp"/>
