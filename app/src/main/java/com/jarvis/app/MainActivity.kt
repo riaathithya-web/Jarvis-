@@ -181,15 +181,24 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
         val country = "IN"
         val voices = tts.voices.orEmpty().filter { it.locale.language == language }
+        val notFemale = { voice: android.speech.tts.Voice ->
+            !voice.name.contains("female", ignoreCase = true) &&
+                !voice.name.contains("woman", ignoreCase = true)
+        }
         val voice = voices.firstOrNull {
-            it.locale.country == country && it.name.contains("male", ignoreCase = true)
-        } ?: voices.firstOrNull { it.name.contains("male", ignoreCase = true) }
+            it.locale.country == country &&
+                it.name.contains("male", ignoreCase = true)
+        } ?: voices.firstOrNull {
+            it.name.contains("male", ignoreCase = true)
+        } ?: voices.firstOrNull {
+            it.locale.country == country && notFemale(it)
+        } ?: voices.firstOrNull(notFemale)
         if (voice != null) {
             tts.voice = voice
         } else {
             tts.setLanguage(Locale(language, country))
         }
-        tts.setPitch(0.82f)
+        tts.setPitch(0.68f)
     }
 
     private fun isTanglish(text: String): Boolean {
@@ -796,31 +805,54 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                         "Use a calm, confident, intelligent, concise tone; dry wit only when fitting. " +
                         "Reply in the language used by the user: Tamil, English, or Tanglish; understand Tamil script and transliterated Tamil. " +
                         "Be accurate, say when unsure, and tutor step by step when asked. " +
-                        "You have no access to device contents, live search, current booking inventory, calls, or other apps unless this app explicitly reports it. Never claim otherwise or invent results. " +
-                        "Never claim to send, post, delete, pay, book, or change settings. Tell the user this app cannot currently read private messages, Instagram DMs, notifications, files, photos, calendar, or location. " +
+                        "Device actions are available only through explicit Android results reported to you. Never claim access to unread Instagram DMs, private call audio, current booking inventory, or live location unless the app reports it. " +
+                        "Never send, post, delete, pay, install, or change settings without showing the draft/action and receiving confirmation. " +
                         "Keep answers concise. Use plain text.")
                 )
                 for (i in 0 until context.length()) msgs.put(context.get(i))
 
-                val body = JSONObject().apply {
-                    put("model", "llama-3.3-70b-versatile")
-                    put("max_tokens", 700)
-                    put("messages", msgs)
+                var resp = ""
+                var ok = false
+                var lastStatus = 0
+                var lastError = ""
+                val models = listOf(
+                    "llama-3.3-70b-versatile",
+                    "llama-3.1-8b-instant",
+                    "openai/gpt-oss-120b"
+                )
+                for (model in models) {
+                    val body = JSONObject().apply {
+                        put("model", model)
+                        put("max_tokens", 700)
+                        put("messages", msgs)
+                    }
+                    val conn = (URL("https://api.groq.com/openai/v1/chat/completions")
+                        .openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        setRequestProperty("Content-Type", "application/json")
+                        setRequestProperty("Authorization", "Bearer $apiKey")
+                        doOutput = true
+                        connectTimeout = 15000
+                        readTimeout = 30000
+                    }
+                    conn.outputStream.use { it.write(body.toString().toByteArray()) }
+                    lastStatus = conn.responseCode
+                    ok = lastStatus in 200..299
+                    resp = (if (ok) conn.inputStream else conn.errorStream)
+                        .bufferedReader().readText()
+                    conn.disconnect()
+                    if (ok) break
+                    lastError = try {
+                        JSONObject(resp).optJSONObject("error")?.optString("message").orEmpty()
+                    } catch (_: Exception) {
+                        resp.take(180)
+                    }
+                    if (lastStatus == 401) break
                 }
-                val conn = (URL("https://api.groq.com/openai/v1/chat/completions")
-                    .openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    setRequestProperty("Content-Type", "application/json")
-                    setRequestProperty("Authorization", "Bearer $apiKey")
-                    doOutput = true
-                    connectTimeout = 15000
-                    readTimeout = 30000
+                if (!ok) {
+                    val detail = lastError.ifBlank { "HTTP $lastStatus" }
+                    throw Exception(if (lastStatus == 401) "Groq rejected the API key: $detail" else "Groq request failed ($lastStatus): $detail")
                 }
-                conn.outputStream.use { it.write(body.toString().toByteArray()) }
-                val ok = conn.responseCode in 200..299
-                val resp = (if (ok) conn.inputStream else conn.errorStream)
-                    .bufferedReader().readText()
-                if (!ok) throw Exception("HTTP ${conn.responseCode}: $resp")
 
                 val reply = JSONObject(resp).getJSONArray("choices")
                     .getJSONObject(0).getJSONObject("message")
@@ -837,7 +869,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                     sendButton.isEnabled = true
                     thinkingBubble?.let(messages::removeView)
                     thinkingBubble = null
-                    addMessage("Jarvis", "I couldn't reach Groq. Check the key and internet connection.", speakMessage = speakReply)
+                    addMessage("Jarvis", "Groq error: ${e.message ?: "check the key and internet connection"}", speakMessage = speakReply)
                     setIdleState()
                 }
             }
@@ -876,6 +908,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                     saveGroqKey(key)
                     dialog.dismiss()
                     addMessage("Jarvis", "Groq key saved securely on this device. You can chat with me now.")
+                    testGroqKey(key)
                 } catch (e: Exception) {
                     Toast.makeText(this, "Couldn't save the key: ${e.message}", Toast.LENGTH_LONG).show()
                 }
@@ -887,6 +920,40 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             }
         }
         dialog.show()
+    }
+
+    private fun testGroqKey(apiKey: String) {
+        Thread {
+            try {
+                val conn = (URL("https://api.groq.com/openai/v1/models")
+                    .openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    setRequestProperty("Authorization", "Bearer $apiKey")
+                    connectTimeout = 15000
+                    readTimeout = 30000
+                }
+                val status = conn.responseCode
+                val response = (if (status in 200..299) conn.inputStream else conn.errorStream)
+                    .bufferedReader().readText()
+                conn.disconnect()
+                runOnUiThread {
+                    if (status in 200..299) {
+                        addMessage("Jarvis", "Groq key verified. AI chat is ready.")
+                    } else {
+                        val detail = try {
+                            JSONObject(response).optJSONObject("error")?.optString("message").orEmpty()
+                        } catch (_: Exception) {
+                            ""
+                        }
+                        addMessage("Jarvis", "Groq key test failed ($status). ${detail.ifBlank { "Check that the key is active." }}")
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    addMessage("Jarvis", "Couldn't test Groq: ${e.message ?: "network unavailable"}")
+                }
+            }
+        }.start()
     }
 
     private fun saveGroqKey(key: String) {
