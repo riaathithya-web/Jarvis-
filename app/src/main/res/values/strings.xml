@@ -1,0 +1,3 @@
+<resources>
+    <string name="accessibility_description">Keeps visible text from supported chat and social apps in memory. It is not sent to Groq unless you ask Jarvis to summarize the screen.</string>
+</resources>

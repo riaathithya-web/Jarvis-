@@ -25,6 +25,7 @@ class ArcReactorView @JvmOverloads constructor(
     private var state = JarvisState.BOOT
     private val startedAt = SystemClock.uptimeMillis()
     private var lowBatteryNoticeSent = false
+    private var simpleMode = false
     var onLowBatteryMode: (() -> Unit)? = null
 
     fun setState(value: JarvisState) {
@@ -32,6 +33,11 @@ class ArcReactorView @JvmOverloads constructor(
             state = value
             invalidate()
         }
+    }
+
+    fun setSimpleMode(enabled: Boolean) {
+        simpleMode = enabled
+        invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -42,6 +48,18 @@ class ArcReactorView @JvmOverloads constructor(
         val radius = minOf(width, height) * 0.34f
         val amber = state == JarvisState.CALL
         val color = if (amber) 0xFFFFB547.toInt() else 0xFF39D9FF.toInt()
+        if (simpleMode) {
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 5f
+            paint.color = color
+            paint.alpha = 180
+            canvas.drawCircle(cx, cy, radius, paint)
+            paint.strokeWidth = 3f
+            canvas.drawCircle(cx, cy, radius * 0.62f, paint)
+            paint.style = Paint.Style.FILL
+            canvas.drawCircle(cx, cy, radius * 0.25f, paint)
+            return
+        }
         if (isBatterySaverActive()) {
             if (!lowBatteryNoticeSent) {
                 lowBatteryNoticeSent = true
