@@ -22,6 +22,7 @@ import android.util.Base64
 import android.view.Gravity
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -87,6 +88,15 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             setTextColor(Color.CYAN)
             gravity = Gravity.CENTER
         }
+        val brandRow = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+        }
+        val logo = ImageView(this).apply {
+            setImageResource(R.drawable.jarvis_logo)
+            contentDescription = "Jarvis arc reactor"
+        }
+        brandRow.addView(logo, LinearLayout.LayoutParams(dp(42), dp(42)))
+        brandRow.addView(title)
         val poweredBy = TextView(this).apply {
             text = "POWERED BY AATHI BHAI"
             textSize = 11f
@@ -195,7 +205,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             addView(sendButton)
         }
 
-        layout.addView(title)
+        layout.addView(brandRow)
         layout.addView(poweredBy)
         layout.addView(reactor, reactorLayout)
         layout.addView(stateLabel)
@@ -227,9 +237,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private fun setVoiceFor(text: String) {
         val language = when {
-            inputWasVoice -> voiceLanguage.substringBefore('-')
             text.any { it in '\u0B80'..'\u0BFF' } -> "ta"
             isTanglish(text) -> "ta"
+            inputWasVoice -> voiceLanguage.substringBefore('-')
             else -> "en"
         }
         val country = "IN"

@@ -5,6 +5,7 @@ import android.os.BatteryManager
 import android.os.PowerManager
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.os.SystemClock
 import android.util.AttributeSet
@@ -87,6 +88,7 @@ class ArcReactorView @JvmOverloads constructor(
             else -> 24f
         }
         val rotation = now * speed
+        drawHud(canvas, cx, cy, radius, color, now, rotation)
 
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 1.5f
@@ -143,6 +145,95 @@ class ArcReactorView @JvmOverloads constructor(
         }
         postInvalidateOnAnimation()
     }
+
+    private fun drawHud(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        radius: Float,
+        color: Int,
+        time: Float,
+        rotation: Float
+    ) {
+        val width = width.toFloat()
+        val height = height.toFloat()
+        paint.color = color
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 1f
+        paint.alpha = 22
+        val hexSize = dp(15f)
+        val columns = (width / (hexSize * 1.65f)).toInt().coerceAtMost(32)
+        val rows = (height / (hexSize * 1.5f)).toInt().coerceAtMost(14)
+        val grid = Path()
+        for (row in 0..rows) {
+            for (column in 0..columns) {
+                val x = column * hexSize * 1.65f + if (row % 2 == 0) 0f else hexSize * 0.82f
+                val y = row * hexSize * 1.5f
+                if (kotlin.math.hypot((x - cx).toDouble(), (y - cy).toDouble()) < radius * 1.1) continue
+                for (corner in 0..6) {
+                    val angle = (60f * corner - 30f) * PI.toFloat() / 180f
+                    val px = x + hexSize * 0.48f * cos(angle)
+                    val py = y + hexSize * 0.48f * sin(angle)
+                    if (corner == 0) grid.moveTo(px, py) else grid.lineTo(px, py)
+                }
+            }
+        }
+        canvas.drawPath(grid, paint)
+
+        paint.style = Paint.Style.FILL
+        paint.alpha = 95
+        for (index in 0 until 14) {
+            val seed = index * 71.3f
+            val x = (seed + time * (8f + index % 4 * 3f)) % width
+            val y = (seed * 1.7f + time * (4f + index % 3 * 2f)) % height
+            val twinkle = (0.25f + 0.75f * (0.5f + 0.5f * sin(time * 2f + index))).coerceIn(0f, 1f)
+            paint.alpha = (28 + 66 * twinkle).toInt()
+            canvas.drawCircle(x, y, dp(0.7f + index % 3 * 0.4f), paint)
+        }
+
+        if (state == JarvisState.THINKING || state == JarvisState.BOOT) {
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 1.2f
+            paint.alpha = if (state == JarvisState.BOOT) 115 else 65
+            val scanY = (time * if (state == JarvisState.BOOT) 110f else 185f) % height
+            canvas.drawLine(0f, scanY, width, scanY, paint)
+            if (state == JarvisState.THINKING) {
+                for (index in 0 until 8) {
+                    val x = (index + 1) * width / 9f
+                    val length = radius * (0.3f + 0.25f * sin(time * 5f + index))
+                    canvas.drawLine(x, cy - length, x, cy + length, paint)
+                }
+            }
+        }
+
+        val cornerSize = dp(18f)
+        val inset = dp(10f)
+        paint.strokeWidth = 1.5f
+        paint.alpha = 80
+        for (x in listOf(inset, width - inset)) {
+            for (y in listOf(inset, height - inset)) {
+                val horizontal = if (x < width / 2f) 1f else -1f
+                val vertical = if (y < height / 2f) 1f else -1f
+                canvas.drawLine(x, y, x + horizontal * cornerSize, y, paint)
+                canvas.drawLine(x, y, x, y + vertical * cornerSize, paint)
+            }
+        }
+        if (state == JarvisState.THINKING) {
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 1.5f
+            paint.alpha = 110
+            val orbit = RectF(
+                cx - radius * 1.62f,
+                cy - radius * 1.62f,
+                cx + radius * 1.62f,
+                cy + radius * 1.62f
+            )
+            canvas.drawArc(orbit, rotation, 92f, false, paint)
+            canvas.drawArc(orbit, rotation + 180f, 52f, false, paint)
+        }
+    }
+
+    private fun dp(value: Float): Float = value * resources.displayMetrics.density
 
     private fun isBatterySaverActive(): Boolean {
         val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
