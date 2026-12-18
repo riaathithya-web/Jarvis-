@@ -188,6 +188,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 )
             }
         }
+        val appConnectorsButton = Button(this).apply {
+            text = "APP CONNECTORS"
+            setOnClickListener { showAppConnectors() }
+        }
         val simpleAnimationButton = Button(this).apply {
             text = "SIMPLE ANIMATION"
             setOnClickListener {
@@ -291,6 +295,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         rootLayout.addView(settings)
         rootLayout.addView(screenAccessButton)
         rootLayout.addView(notificationAccessButton)
+        rootLayout.addView(appConnectorsButton)
         val appearanceRow = LinearLayout(this).apply {
             gravity = Gravity.CENTER
             addView(simpleAnimationButton, LinearLayout.LayoutParams(0, -2, 1f))
@@ -1529,6 +1534,66 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             }
         }
     }
+
+    private fun showAppConnectors() {
+        val apps = listOf(
+            "WhatsApp" to "com.whatsapp",
+            "Instagram" to "com.instagram.android",
+            "Google Drive" to "com.google.android.apps.docs",
+            "Gmail" to "com.google.android.gm",
+            "Telegram" to "org.telegram.messenger"
+        )
+        val appStatus = apps.joinToString("\n") { (name, packageName) ->
+            "$name: ${if (isPackageInstalled(packageName)) "installed" else "not installed"}"
+        }
+        val screenStatus = if (isAccessibilityServiceEnabled()) "on" else "off"
+        val notificationStatus = if (isNotificationListenerEnabled()) "on" else "off"
+        val contactsStatus = if (checkSelfPermission(Manifest.permission.READ_CONTACTS) == granted) {
+            "on"
+        } else {
+            "off"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("App connectors")
+            .setMessage(
+                "$appStatus\nContacts access: $contactsStatus\n\nScreen access: $screenStatus\nNotification access: $notificationStatus\n\nChoose an app to open. Jarvis can read visible text from supported apps and notifications only after you enable those Android services and ask. It cannot access hidden chats or private account data through an app API."
+            )
+            .setItems(apps.map { it.first }.plus("Contacts").toTypedArray()) { _, index ->
+                val appName = if (index < apps.size) apps[index].first else "Contacts"
+                openApp(appName)
+            }
+            .setNeutralButton("Screen access") { _, _ ->
+                explainAndOpenSettings(
+                    "Screen access",
+                    "Android requires you to enable Jarvis Screen Reader in Accessibility settings. It can read text visible in supported apps only when you ask Jarvis to summarize that screen.",
+                    Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS").putExtra(
+                        "android.provider.extra.ACCESSIBILITY_SERVICE_COMPONENT_NAME",
+                        ComponentName(this, JarvisAccessibilityService::class.java)
+                    ),
+                    Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                )
+            }
+            .setPositiveButton("Notification access") { _, _ ->
+                explainAndOpenSettings(
+                    "Notification access",
+                    "Android requires separate approval before Jarvis can read notifications.",
+                    Intent("android.settings.NOTIFICATION_LISTENER_DETAIL_SETTINGS").putExtra(
+                        "android.provider.extra.NOTIFICATION_LISTENER_COMPONENT_NAME",
+                        ComponentName(this, JarvisNotificationListener::class.java)
+                    ),
+                    Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")
+                )
+            }
+            .show()
+    }
+
+    private fun isPackageInstalled(packageName: String): Boolean =
+        try {
+            packageManager.getApplicationInfo(packageName, 0)
+            true
+        } catch (_: PackageManager.NameNotFoundException) {
+            false
+        }
 
     private fun findNumber(name: String): String? {
         if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != granted) return null

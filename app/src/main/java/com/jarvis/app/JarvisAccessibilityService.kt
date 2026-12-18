@@ -21,7 +21,9 @@ class JarvisAccessibilityService : AccessibilityService() {
             "com.twitter.android",
             "com.snapchat.android",
             "com.google.android.youtube",
-            "com.linkedin.android"
+            "com.linkedin.android",
+            "com.google.android.gm",
+            "com.google.android.apps.docs"
         )
     }
 
