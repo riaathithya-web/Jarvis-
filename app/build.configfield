@@ -1,2 +1,0 @@
-buildConfigField 'String', 'GROQ_KEY',
-    "\"${System.getenv('GROQ_API_KEY') ?: ''}\""￼Enter
