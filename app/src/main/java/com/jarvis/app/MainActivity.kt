@@ -117,7 +117,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             setOnClickListener { cycleVoiceLanguage() }
             setOnLongClickListener {
                 try {
-                    startActivity(Intent(android.provider.Settings.ACTION_TTS_SETTINGS))
+                    startActivity(Intent("com.android.settings.TTS_SETTINGS"))
                 } catch (e: Exception) {
                     Toast.makeText(this@MainActivity, "Open Android Settings, then Text-to-speech output to choose a male voice.", Toast.LENGTH_LONG).show()
                 }
@@ -170,22 +170,27 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             setOnClickListener { sendTypedMessage() }
         }
         val voiceButton = Button(this).apply {
-            text = "VOICE"
+            text = "MIC"
             setOnClickListener { listen() }
         }
         val photoButton = Button(this).apply {
-            text = "PHOTO"
+            text = "PIC"
             setOnClickListener { choosePhoto() }
         }
         val cameraButton = Button(this).apply {
-            text = "CAMERA"
+            text = "CAM"
             setOnClickListener { takePhoto() }
+        }
+        val shareButton = Button(this).apply {
+            text = "SHARE"
+            setOnClickListener { sharePhoto() }
         }
         val inputRow = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             addView(composer, LinearLayout.LayoutParams(0, -2, 1f))
             addView(photoButton)
             addView(cameraButton)
+            addView(shareButton)
             addView(voiceButton)
             addView(sendButton)
         }
@@ -425,6 +430,35 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             startActivityForResult(intent, 101)
         } catch (e: Exception) {
             addMessage("Jarvis", "No camera app is available.", speakMessage = inputWasVoice)
+        }
+    }
+
+    private fun sharePhoto() {
+        val photo = attachedPhoto
+        if (photo == null) {
+            addMessage("Jarvis", "Choose or take a photo first, boss.", speakMessage = inputWasVoice)
+            return
+        }
+        try {
+            val exportDirectory = java.io.File(cacheDir, "shared").apply { mkdirs() }
+            java.io.File(exportDirectory, "share.jpg").writeBytes(photo)
+            val uri = Uri.Builder()
+                .scheme("content")
+                .authority("$packageName.share")
+                .appendPath("images")
+                .appendPath("share.jpg")
+                .build()
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "image/jpeg"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = android.content.ClipData.newUri(contentResolver, "Jarvis photo", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            attachedPhoto = null
+            startActivity(Intent.createChooser(shareIntent, "Share photo"))
+            addMessage("Jarvis", "Photo share sheet opened. Choose the app and recipient, then confirm sending there.", speakMessage = inputWasVoice)
+        } catch (e: Exception) {
+            addMessage("Jarvis", "I couldn't open photo sharing: ${e.message}", speakMessage = inputWasVoice)
         }
     }
 
