@@ -19,6 +19,8 @@
 
     <application
         android:label="Jarvis"
+        android:icon="@drawable/jarvis_logo"
+        android:roundIcon="@drawable/jarvis_logo"
         android:theme="@android:style/Theme.Material.NoActionBar">
 
         <activity android:name=".MainActivity" android:exported="true">
@@ -31,7 +33,7 @@
         <service
             android:name=".JarvisNotificationListener"
             android:exported="true"
-            android:label="Jarvis"
+            android:label="@string/notification_listener_label"
             android.permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService"/>
@@ -50,6 +52,12 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service_config"/>
         </service>
+
+        <provider
+            android:name=".JarvisShareProvider"
+            android:authorities="com.jarvis.app.share"
+            android:exported="false"
+            android:grantUriPermissions="true"/>
 
     </application>
 </manifest>

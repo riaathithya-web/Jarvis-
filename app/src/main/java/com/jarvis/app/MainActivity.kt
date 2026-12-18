@@ -3,13 +3,20 @@ package com.jarvis.app
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.drawable.BitmapDrawable
+import android.media.AudioAttributes
+import android.media.SoundPool
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.provider.AlarmClock
 import android.provider.CalendarContract
 import android.provider.ContactsContract
@@ -17,15 +24,19 @@ import android.provider.Telephony
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.speech.RecognizerIntent
+import android.speech.RecognitionListener
+import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.util.Base64
 import android.view.Gravity
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import android.graphics.pdf.PdfRenderer
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -40,6 +51,8 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 class MainActivity : Activity(), TextToSpeech.OnInitListener {
+    private data class RenderedPdf(val pages: List<ByteArray>, val totalPages: Int)
+
     private data class PendingAction(
         val type: String,
         val target: String = "",
@@ -54,13 +67,23 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var messageScroll: ScrollView
     private lateinit var composer: EditText
     private lateinit var sendButton: Button
+    private lateinit var voiceButton: Button
     private lateinit var reactor: ArcReactorView
     private lateinit var stateLabel: TextView
     private lateinit var languageButton: Button
+    private lateinit var rootLayout: LinearLayout
+    private var soundPool: SoundPool? = null
+    private var bootSoundId = 0
+    private var successSoundId = 0
+    private var errorSoundId = 0
     private var thinkingBubble: TextView? = null
     private var pendingPermissionCommand: String? = null
     private var pendingAction: PendingAction? = null
     private var attachedPhoto: ByteArray? = null
+    private var attachedPdfPages: List<ByteArray>? = null
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var voiceChatMode = false
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var voiceLanguage = "en-IN"
     private var inputWasVoice = false
     private var directMode = false
@@ -76,7 +99,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         super.onCreate(savedInstanceState)
         tts = TextToSpeech(this, this)
 
-        val layout = LinearLayout(this).apply {
+        rootLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(20, 20, 20, 16)
             setBackgroundColor(Color.BLACK)
@@ -87,6 +110,15 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             setTextColor(Color.CYAN)
             gravity = Gravity.CENTER
         }
+        val brandRow = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+        }
+        val logo = ImageView(this).apply {
+            setImageResource(R.drawable.jarvis_logo)
+            contentDescription = "Jarvis arc reactor"
+        }
+        brandRow.addView(logo, LinearLayout.LayoutParams(dp(42), dp(42)))
+        brandRow.addView(title)
         val poweredBy = TextView(this).apply {
             text = "POWERED BY AATHI BHAI"
             textSize = 11f
@@ -117,7 +149,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             setOnClickListener { cycleVoiceLanguage() }
             setOnLongClickListener {
                 try {
-                    startActivity(Intent(android.provider.Settings.ACTION_TTS_SETTINGS))
+                    startActivity(Intent("com.android.settings.TTS_SETTINGS"))
                 } catch (e: Exception) {
                     Toast.makeText(this@MainActivity, "Open Android Settings, then Text-to-speech output to choose a male voice.", Toast.LENGTH_LONG).show()
                 }
@@ -125,14 +157,40 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             }
         }
         val permissionButton = Button(this).apply {
-            text = "PERMISSIONS"
+            text = "PHONE ACCESS"
             setOnClickListener { showPermissionSettings() }
         }
         val screenAccessButton = Button(this).apply {
             text = "SCREEN ACCESS"
             setOnClickListener {
-                startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                explainAndOpenSettings(
+                    "Screen access",
+                    "Android requires you to enable Jarvis Screen Reader in Accessibility settings. It can read text visible on your screen only when you ask Jarvis to summarize that screen.",
+                    Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS").putExtra(
+                        "android.provider.extra.ACCESSIBILITY_SERVICE_COMPONENT_NAME",
+                        ComponentName(this@MainActivity, JarvisAccessibilityService::class.java)
+                    ),
+                    Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                )
             }
+        }
+        val notificationAccessButton = Button(this).apply {
+            text = "NOTIFICATION ACCESS"
+            setOnClickListener {
+                explainAndOpenSettings(
+                    "Notification access",
+                    "Android requires separate approval for notification access. If enabled, Jarvis can read notifications so it can summarize them when you ask.",
+                    Intent("android.settings.NOTIFICATION_LISTENER_DETAIL_SETTINGS").putExtra(
+                        "android.provider.extra.NOTIFICATION_LISTENER_COMPONENT_NAME",
+                        ComponentName(this@MainActivity, JarvisNotificationListener::class.java)
+                    ),
+                    Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")
+                )
+            }
+        }
+        val appConnectorsButton = Button(this).apply {
+            text = "APP CONNECTORS"
+            setOnClickListener { showAppConnectors() }
         }
         val simpleAnimationButton = Button(this).apply {
             text = "SIMPLE ANIMATION"
@@ -145,6 +203,26 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                     if (enabled) "Simple animation enabled." else "Full animation enabled.",
                     Toast.LENGTH_SHORT
                 ).show()
+            }
+        }
+        val themeButton = Button(this).apply {
+            text = "HUD THEME"
+            setOnClickListener {
+                val themes = listOf("cyan", "amber", "violet")
+                val current = preferences.getString("hud_theme", "cyan") ?: "cyan"
+                val next = themes[(themes.indexOf(current).coerceAtLeast(0) + 1) % themes.size]
+                preferences.edit().putString("hud_theme", next).apply()
+                applyHudTheme(next)
+                addMessage("Jarvis", "${next.replaceFirstChar { it.uppercase() }} HUD theme selected.", speakMessage = false)
+            }
+        }
+        val soundButton = Button(this).apply {
+            text = if (preferences.getBoolean("sound_effects", true)) "SOUND ON" else "SOUND OFF"
+            setOnClickListener {
+                val enabled = !preferences.getBoolean("sound_effects", true)
+                preferences.edit().putBoolean("sound_effects", enabled).apply()
+                text = if (enabled) "SOUND ON" else "SOUND OFF"
+                if (enabled) playSound(successSoundId)
             }
         }
         settings.addView(keyButton, LinearLayout.LayoutParams(0, -2, 1f))
@@ -169,9 +247,11 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             text = "SEND"
             setOnClickListener { sendTypedMessage() }
         }
-        val voiceButton = Button(this).apply {
-            text = "VOICE"
-            setOnClickListener { listen() }
+        voiceButton = Button(this).apply {
+            text = "START VOICE CHAT"
+            setOnClickListener {
+                if (voiceChatMode) stopVoiceChat() else startVoiceChat()
+            }
         }
         val photoButton = Button(this).apply {
             text = "PHOTO"
@@ -181,26 +261,62 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             text = "CAMERA"
             setOnClickListener { takePhoto() }
         }
-        val inputRow = LinearLayout(this).apply {
+        val shareButton = Button(this).apply {
+            text = "SHARE"
+            contentDescription = "Share the selected photo"
+            setOnClickListener { sharePhoto() }
+        }
+        val pdfButton = Button(this).apply {
+            text = "PDF"
+            contentDescription = "Choose a PDF to send to Jarvis"
+            setOnClickListener { choosePdf() }
+        }
+        val textInputRow = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             addView(composer, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(photoButton)
-            addView(cameraButton)
-            addView(voiceButton)
             addView(sendButton)
         }
+        val voiceRow = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            addView(voiceButton, LinearLayout.LayoutParams(-1, -2))
+        }
+        val attachmentsRow = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            addView(photoButton, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(cameraButton, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(shareButton, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(pdfButton, LinearLayout.LayoutParams(0, -2, 1f))
+        }
 
-        layout.addView(title)
-        layout.addView(poweredBy)
-        layout.addView(reactor, reactorLayout)
-        layout.addView(stateLabel)
-        layout.addView(settings)
-        layout.addView(screenAccessButton)
-        layout.addView(simpleAnimationButton)
-        layout.addView(messageScroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        layout.addView(inputRow)
-        setContentView(layout)
+        rootLayout.addView(brandRow)
+        rootLayout.addView(poweredBy)
+        rootLayout.addView(reactor, reactorLayout)
+        rootLayout.addView(stateLabel)
+        rootLayout.addView(settings)
+        rootLayout.addView(screenAccessButton)
+        rootLayout.addView(notificationAccessButton)
+        rootLayout.addView(appConnectorsButton)
+        val appearanceRow = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            addView(simpleAnimationButton, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(themeButton, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(soundButton, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        rootLayout.addView(appearanceRow)
+        rootLayout.addView(messageScroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        rootLayout.addView(TextView(this).apply {
+            text = "TEXT CHAT"
+            setTextColor(Color.CYAN)
+            textSize = 12f
+            gravity = Gravity.START
+        })
+        rootLayout.addView(textInputRow)
+        rootLayout.addView(voiceRow)
+        rootLayout.addView(attachmentsRow)
+        setContentView(rootLayout)
+        applyHudTheme(preferences.getString("hud_theme", "cyan") ?: "cyan")
         reactor.setSimpleMode(preferences.getBoolean("simple_animation", false))
+        initializeSoundEffects()
         directMode = preferences.getBoolean("direct_mode", false)
         restoreConversation()
         reactor.postDelayed({ reactor.setState(JarvisState.IDLE) }, 1800)
@@ -222,9 +338,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private fun setVoiceFor(text: String) {
         val language = when {
-            inputWasVoice -> voiceLanguage.substringBefore('-')
             text.any { it in '\u0B80'..'\u0BFF' } -> "ta"
             isTanglish(text) -> "ta"
+            inputWasVoice -> voiceLanguage.substringBefore('-')
             else -> "en"
         }
         val country = "IN"
@@ -318,15 +434,22 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private fun speak(msg: String) {
         if (!::tts.isInitialized) return
         val spoken = speechText(msg)
-        if (spoken.isBlank()) return
+        if (spoken.isBlank()) {
+            if (voiceChatMode) startVoiceRecognition()
+            return
+        }
         setVoiceFor(spoken)
         reactor.setState(JarvisState.SPEAKING)
         stateLabel.text = "Speaking"
         tts.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) = Unit
-            override fun onDone(utteranceId: String?) = runOnUiThread { setIdleState() }
+            override fun onDone(utteranceId: String?) = runOnUiThread {
+                if (voiceChatMode) startVoiceRecognition() else setIdleState()
+            }
             @Deprecated("Deprecated Android callback")
-            override fun onError(utteranceId: String?) = runOnUiThread { setIdleState() }
+            override fun onError(utteranceId: String?) = runOnUiThread {
+                if (voiceChatMode) startVoiceRecognition() else setIdleState()
+            }
         })
         tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "j")
     }
@@ -350,25 +473,89 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         return result.replace(Regex("\\s+"), " ").trim()
     }
 
-    private fun listen() {
-        reactor.setState(JarvisState.LISTENING)
-        stateLabel.text = "Listening"
+    private fun startVoiceChat() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != granted) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 3)
+            explainAndRequestPermission(
+                Manifest.permission.RECORD_AUDIO,
+                3,
+                "Microphone access",
+                "Voice chat listens only while this mode is on and the Jarvis screen is open. Tap Stop Voice Chat to end listening."
+            )
             return
         }
-        val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            addMessage("Jarvis", "Speech recognition isn't available on this phone. Enable a speech recognition service in Android Settings.")
+            return
+        }
+        voiceChatMode = true
+        voiceButton.text = "STOP VOICE CHAT"
+        startVoiceRecognition()
+    }
+
+    private fun startVoiceRecognition() {
+        if (!voiceChatMode || isFinishing) return
+        speechRecognizer?.destroy()
+        val recognizer = SpeechRecognizer.createSpeechRecognizer(this)
+        speechRecognizer = recognizer
+        recognizer.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {
+                reactor.setState(JarvisState.LISTENING)
+                stateLabel.text = "Listening"
+            }
+
+            override fun onBeginningOfSpeech() = Unit
+            override fun onRmsChanged(rmsdB: Float) = Unit
+            override fun onBufferReceived(buffer: ByteArray?) = Unit
+            override fun onEndOfSpeech() = Unit
+            override fun onEvent(eventType: Int, params: Bundle?) = Unit
+            override fun onPartialResults(partialResults: Bundle?) = Unit
+
+            override fun onResults(results: Bundle?) {
+                val recognized = results
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()
+                if (recognized.isNullOrBlank()) {
+                    mainHandler.postDelayed({ startVoiceRecognition() }, 500)
+                } else {
+                    composer.setText(recognized)
+                    sendMessage(recognized, spoken = true)
+                }
+            }
+
+            override fun onError(error: Int) {
+                if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                    stopVoiceChat()
+                    addMessage("Jarvis", "Microphone permission is required for voice chat.")
+                } else if (voiceChatMode) {
+                    mainHandler.postDelayed({ startVoiceRecognition() }, 700)
+                }
+            }
+        })
+        reactor.setState(JarvisState.LISTENING)
+        stateLabel.text = "Listening"
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                 RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, voiceLanguage)
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak, boss")
         }
         try {
-            startActivityForResult(i, 100)
-        } catch (e: Exception) {
-            setIdleState()
-            speak("Voice recognition is unavailable.")
+            recognizer.startListening(intent)
+        } catch (_: RuntimeException) {
+            stopVoiceChat()
+            addMessage("Jarvis", "Voice chat couldn't start. Check your speech recognition service and microphone permission.")
         }
+    }
+
+    private fun stopVoiceChat() {
+        voiceChatMode = false
+        mainHandler.removeCallbacksAndMessages(null)
+        speechRecognizer?.let {
+            it.cancel()
+            it.destroy()
+        }
+        speechRecognizer = null
+        if (::voiceButton.isInitialized) voiceButton.text = "START VOICE CHAT"
+        if (::reactor.isInitialized) setIdleState()
     }
 
     @Deprecated("Deprecated Android callback")
@@ -380,20 +567,43 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             val bitmap = data?.extras?.get("data") as? Bitmap
             try {
                 attachedPhoto = when {
-                    uri != null -> contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    uri != null -> compressImageUri(uri)
                     bitmap != null -> bitmapToJpeg(bitmap)
                     else -> null
-                }?.let(::compressImage)
+                }
                 addMessage(
                     "Jarvis",
                     if (attachedPhoto == null) "I couldn't read that photo. Try another image."
-                    else "Photo ready. Add a question and tap Send to analyze it. The photo will be sent to Groq.",
+                    else "Photo ready. Add a question and tap Send to analyze it. It stays on this phone until you send.",
                     speakMessage = false,
                     persist = false
                 )
             } catch (e: Exception) {
                 attachedPhoto = null
                 addMessage("Jarvis", "I couldn't read that photo: ${e.message}", speakMessage = false, persist = false)
+            }
+            return
+        }
+        if (req == 102 && res == RESULT_OK) {
+            val uri = data?.data
+            try {
+                val renderedPdf = uri?.let(::renderPdfPages)
+                attachedPdfPages = renderedPdf?.pages
+                val count = renderedPdf?.pages?.size ?: 0
+                val totalPages = renderedPdf?.totalPages ?: 0
+                addMessage(
+                    "Jarvis",
+                    when {
+                        count == 0 -> "I couldn't read that PDF. Choose a valid, unprotected PDF."
+                        totalPages > count -> "PDF ready. The first $count of $totalPages pages will be analyzed when you tap Send."
+                        else -> "PDF ready. $count page${if (count == 1) "" else "s"} will be analyzed when you tap Send."
+                    },
+                    speakMessage = false,
+                    persist = false
+                )
+            } catch (e: Exception) {
+                attachedPdfPages = null
+                addMessage("Jarvis", "I couldn't read that PDF: ${e.message ?: "choose another file"}", speakMessage = false, persist = false)
             }
             return
         }
@@ -419,6 +629,44 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun choosePdf() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/pdf"
+        }
+        try {
+            startActivityForResult(intent, 102)
+        } catch (_: android.content.ActivityNotFoundException) {
+            addMessage("Jarvis", "No file picker is available to choose a PDF.", speakMessage = inputWasVoice)
+        }
+    }
+
+    private fun renderPdfPages(uri: Uri): RenderedPdf {
+        val descriptor = contentResolver.openFileDescriptor(uri, "r")
+            ?: throw IllegalArgumentException("The selected PDF couldn't be opened.")
+        return descriptor.use { fileDescriptor ->
+            PdfRenderer(fileDescriptor).use { renderer ->
+                val totalPages = renderer.pageCount
+                val pages = (0 until totalPages.coerceAtMost(5)).map { index ->
+                    renderer.openPage(index).use { page ->
+                        val scale = minOf(1f, 1280f / maxOf(page.width, page.height))
+                        val width = (page.width * scale).toInt().coerceAtLeast(1)
+                        val height = (page.height * scale).toInt().coerceAtLeast(1)
+                        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                        try {
+                            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            bitmapToJpeg(bitmap)
+                        } finally {
+                            bitmap.recycle()
+                        }
+                    }
+                }
+                require(pages.isNotEmpty()) { "The PDF has no readable pages." }
+                RenderedPdf(pages, totalPages)
+            }
+        }
+    }
+
     private fun takePhoto() {
         val intent = Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE)
         try {
@@ -428,51 +676,97 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun sharePhoto() {
+        val photo = attachedPhoto
+        if (photo == null) {
+            addMessage("Jarvis", "Choose or take a photo first, boss.", speakMessage = inputWasVoice)
+            return
+        }
+        try {
+            val exportDirectory = java.io.File(cacheDir, "shared").apply { mkdirs() }
+            java.io.File(exportDirectory, "share.jpg").writeBytes(photo)
+            val uri = Uri.Builder()
+                .scheme("content")
+                .authority("$packageName.share")
+                .appendPath("images")
+                .appendPath("share.jpg")
+                .build()
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "image/jpeg"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = android.content.ClipData.newUri(contentResolver, "Jarvis photo", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            attachedPhoto = null
+            startActivity(Intent.createChooser(shareIntent, "Share photo"))
+            addMessage("Jarvis", "Photo share sheet opened. Choose the app and recipient, then confirm sending there.", speakMessage = inputWasVoice)
+        } catch (e: Exception) {
+            addMessage("Jarvis", "I couldn't open photo sharing: ${e.message}", speakMessage = inputWasVoice)
+        }
+    }
+
     private fun bitmapToJpeg(bitmap: Bitmap): ByteArray {
         val output = ByteArrayOutputStream()
         bitmap.compress(Bitmap.CompressFormat.JPEG, 85, output)
         return output.toByteArray()
     }
 
-    private fun compressImage(bytes: ByteArray): ByteArray {
+    private fun compressImageUri(uri: Uri): ByteArray? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, bounds)
+        } ?: return null
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         var sample = 1
         while (bounds.outWidth / sample > 1600 || bounds.outHeight / sample > 1600) sample *= 2
-        val original = BitmapFactory.decodeByteArray(
-            bytes,
-            0,
-            bytes.size,
-            BitmapFactory.Options().apply { inSampleSize = sample }
-        ) ?: return bytes
-        val scale = minOf(1f, 1280f / maxOf(original.width, original.height))
-        val resized = if (scale < 1f) {
-            Bitmap.createScaledBitmap(
-                original,
-                (original.width * scale).toInt().coerceAtLeast(1),
-                (original.height * scale).toInt().coerceAtLeast(1),
-                true
+        val original = contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(
+                it,
+                null,
+                BitmapFactory.Options().apply { inSampleSize = sample }
             )
-        } else original
-        val output = ByteArrayOutputStream()
-        resized.compress(Bitmap.CompressFormat.JPEG, 82, output)
-        if (resized !== original) resized.recycle()
-        original.recycle()
-        return output.toByteArray()
+        } ?: return null
+        try {
+            val scale = minOf(1f, 1280f / maxOf(original.width, original.height))
+            val resized = if (scale < 1f) {
+                Bitmap.createScaledBitmap(
+                    original,
+                    (original.width * scale).toInt().coerceAtLeast(1),
+                    (original.height * scale).toInt().coerceAtLeast(1),
+                    true
+                )
+            } else original
+            try {
+                return bitmapToJpeg(resized)
+            } finally {
+                if (resized !== original) resized.recycle()
+            }
+        } finally {
+            original.recycle()
+        }
     }
 
     private fun sendTypedMessage() {
         val text = composer.text.toString().trim().ifBlank {
-            if (attachedPhoto != null) "Please read this photo and solve or explain it step by step." else ""
+            when {
+                attachedPhoto != null -> "Please read this photo and solve or explain it step by step."
+                attachedPdfPages != null -> "Please read this PDF and summarize or explain it."
+                else -> ""
+            }
         }
         if (text.isEmpty()) return
         composer.text.clear()
         val photo = attachedPhoto
-        attachedPhoto = null
-        sendMessage(text, spoken = false, photo = photo)
+        val pdfPages = attachedPdfPages
+        sendMessage(text, spoken = false, photo = photo, pdfPages = pdfPages)
     }
 
-    private fun sendMessage(text: String, spoken: Boolean, photo: ByteArray? = null) {
+    private fun sendMessage(
+        text: String,
+        spoken: Boolean,
+        photo: ByteArray? = null,
+        pdfPages: List<ByteArray>? = null
+    ) {
         inputWasVoice = spoken
         readVerbatimRequested = spoken && Regex(
             "\\bread (symbols|exactly)\\b",
@@ -480,8 +774,13 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         ).containsMatchIn(text)
         readLinksRequested = spoken && Regex("\\bread links?\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)
         readUsernamesRequested = spoken && Regex("\\bread usernames?\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)
-        addMessage("You", if (photo != null) "$text\n[Photo attached]" else text, speakMessage = false)
-        handle(text, photo)
+        val attachmentLabel = when {
+            photo != null -> "\n[Photo attached]"
+            pdfPages != null -> "\n[PDF attached: ${pdfPages.size} rendered pages]"
+            else -> ""
+        }
+        addMessage("You", "$text$attachmentLabel", speakMessage = false)
+        handle(text, photo, pdfPages)
     }
 
     private fun addMessage(
@@ -501,7 +800,11 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         return bubble
     }
 
-    private fun handle(raw: String, photo: ByteArray? = null) {
+    private fun handle(
+        raw: String,
+        photo: ByteArray? = null,
+        pdfPages: List<ByteArray>? = null
+    ) {
         val c = raw.lowercase(Locale.ROOT).trim()
             .replace("a.m.", "am").replace("p.m.", "pm")
         val englishWhatsAppMessage = Regex(
@@ -571,6 +874,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 openPhotos()
             c.contains("open files") || c.contains("file manager") || c.contains("கோப்பு") ->
                 openFiles()
+            c.startsWith("study") || c.startsWith("quiz") || c.contains("revise") ->
+                openStudyLibrary()
             c.startsWith("open ") || c.startsWith("திற ") ->
                 openApp(c.removePrefix("open ").removePrefix("the ").removePrefix("திற ").trim())
             c.startsWith("call ") || c.startsWith("அழை ") || c.startsWith("கூப்பிடு ") ->
@@ -580,7 +885,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 addMessage("Jarvis", "I can't create calendar reminders yet. I can set an alarm or timer.", speakMessage = inputWasVoice)
             (c.contains("alarm") || c.contains("wake me") || c.contains("அலாரம்") ||
                 c.contains("எழுப்பு")) && Regex("\\d").containsMatchIn(c) -> prepareAlarm(c)
-            else -> askBrain(raw, photo)
+            else -> askBrain(raw, photo, pdfPages)
         }
     }
 
@@ -601,7 +906,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val digits = target.filter { it.isDigit() }
         if (digits.length < 5 && checkSelfPermission(Manifest.permission.READ_CONTACTS) != granted) {
             pendingPermissionCommand = "call $target"
-            requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 2)
+            explainAndRequestPermission(
+                Manifest.permission.READ_CONTACTS,
+                2,
+                "Contacts access",
+                "Jarvis needs Contacts access to look up the number for $target. It will use the matching number only for this call."
+            )
             return
         }
         val number = if (digits.length >= 5) digits else findNumber(target)
@@ -612,7 +922,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         if (directMode) {
             if (checkSelfPermission(Manifest.permission.CALL_PHONE) != granted) {
                 pendingPermissionCommand = "call $target"
-                requestPermissions(arrayOf(Manifest.permission.CALL_PHONE), 6)
+                explainAndRequestPermission(
+                    Manifest.permission.CALL_PHONE,
+                    6,
+                    "Phone permission",
+                    "Direct mode needs Phone permission to place the call to $target. Otherwise, Jarvis can open the dialer for you."
+                )
                 return
             }
             try {
@@ -631,7 +946,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         var num = who.filter { it.isDigit() }
         if (num.length < 5 && checkSelfPermission(Manifest.permission.READ_CONTACTS) != granted) {
             pendingPermissionCommand = "whatsapp $who saying $text"
-            requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 2)
+            explainAndRequestPermission(
+                Manifest.permission.READ_CONTACTS,
+                2,
+                "Contacts access",
+                "Jarvis needs Contacts access to find $who's phone number and prepare your WhatsApp message."
+            )
             return
         }
         if (num.length < 5) num = findNumber(who)?.filter { it.isDigit() } ?: ""
@@ -714,7 +1034,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val digits = who.filter { it.isDigit() }
         if (digits.length < 5 && checkSelfPermission(Manifest.permission.READ_CONTACTS) != granted) {
             pendingPermissionCommand = "sms $who saying $text"
-            requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 2)
+            explainAndRequestPermission(
+                Manifest.permission.READ_CONTACTS,
+                2,
+                "Contacts access",
+                "Jarvis needs Contacts access to find the phone number for $who."
+            )
             return
         }
         val number = if (digits.length >= 5) digits else findNumber(who)?.filter { it.isDigit() }
@@ -725,7 +1050,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         if (directMode) {
             if (checkSelfPermission(Manifest.permission.SEND_SMS) != granted) {
                 pendingPermissionCommand = "sms $number saying $text"
-                requestPermissions(arrayOf(Manifest.permission.SEND_SMS), 7)
+                explainAndRequestPermission(
+                    Manifest.permission.SEND_SMS,
+                    7,
+                    "Send SMS permission",
+                    "Direct mode needs permission to send this SMS to $number. Jarvis will not send it unless you use direct mode."
+                )
                 return
             }
             sendSms(number, text)
@@ -762,7 +1092,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private fun readRecentSms() {
         if (checkSelfPermission(Manifest.permission.READ_SMS) != granted) {
-            requestPermissions(arrayOf(Manifest.permission.READ_SMS), 4)
+            explainAndRequestPermission(
+                Manifest.permission.READ_SMS,
+                4,
+                "Read SMS permission",
+                "Jarvis needs SMS access to show your recent unread text messages. Their content stays on this device unless you ask Jarvis to send it to Groq for a summary."
+            )
             return
         }
         val projection = arrayOf(
@@ -792,8 +1127,16 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private fun summarizeNotifications() {
         if (!isNotificationListenerEnabled()) {
-            startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"))
-            addMessage("Jarvis", "Enable Jarvis in Notification access, then ask me again.", speakMessage = inputWasVoice)
+            explainAndOpenSettings(
+                "Notification access",
+                "Android requires separate approval for notification access. If enabled, Jarvis can read notifications so it can summarize them when you ask.",
+                Intent("android.settings.NOTIFICATION_LISTENER_DETAIL_SETTINGS").putExtra(
+                    "android.provider.extra.NOTIFICATION_LISTENER_COMPONENT_NAME",
+                    ComponentName(this@MainActivity, JarvisNotificationListener::class.java)
+                ),
+                Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")
+            )
+            addMessage("Jarvis", "Enable Jarvis notification access in Android Settings, then ask me again.", speakMessage = inputWasVoice)
             return
         }
         val saved = preferences.getString("notifications", "[]") ?: "[]"
@@ -811,7 +1154,17 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private fun summarizeVisibleScreen() {
         if (!isAccessibilityServiceEnabled()) {
-            startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            explainAndOpenSettings(
+                "Screen access",
+                "Android requires you to enable Jarvis Screen Reader in Accessibility settings. It can read text visible on your screen only when you ask Jarvis to summarize that screen.",
+                Intent(
+                    "android.settings.ACCESSIBILITY_DETAILS_SETTINGS"
+                ).putExtra(
+                    "android.provider.extra.ACCESSIBILITY_SERVICE_COMPONENT_NAME",
+                    ComponentName(this@MainActivity, JarvisAccessibilityService::class.java)
+                ),
+                Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+            )
             addMessage("Jarvis", "Enable Jarvis screen reader in Accessibility settings, then open the app screen you want summarized and ask me again.", speakMessage = inputWasVoice)
             return
         }
@@ -869,7 +1222,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private fun readCalendarEvents() {
         if (checkSelfPermission(Manifest.permission.READ_CALENDAR) != granted) {
             pendingPermissionCommand = "my agenda"
-            requestPermissions(arrayOf(Manifest.permission.READ_CALENDAR), 8)
+            explainAndRequestPermission(
+                Manifest.permission.READ_CALENDAR,
+                8,
+                "Calendar access",
+                "Jarvis needs Calendar access to list upcoming events from your calendar."
+            )
             return
         }
         val now = System.currentTimeMillis()
@@ -928,36 +1286,157 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun openStudyLibrary() {
+        val library = try {
+            assets.open("study_reference.json").bufferedReader().use { JSONObject(it.readText()) }
+        } catch (e: Exception) {
+            addMessage("Jarvis", "Offline study notes are unavailable.", speakMessage = inputWasVoice)
+            return
+        }
+        val topics = (0 until library.length()).map { library.names()?.getString(it).orEmpty() }
+        AlertDialog.Builder(this)
+            .setTitle("Offline study notes")
+            .setItems(topics.toTypedArray()) { _, index ->
+                val topic = topics[index]
+                addMessage("Jarvis", "$topic\n${library.getString(topic)}", speakMessage = inputWasVoice)
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun applyHudTheme(theme: String) {
+        val resource = when (theme) {
+            "amber" -> R.drawable.hud_amber
+            "violet" -> R.drawable.hud_violet
+            else -> R.drawable.hud_cyan
+        }
+        val bitmap = BitmapFactory.decodeResource(
+            resources,
+            resource,
+            BitmapFactory.Options().apply { inSampleSize = 4 }
+        ) ?: return
+        rootLayout.background = BitmapDrawable(resources, bitmap).apply {
+            gravity = Gravity.FILL
+        }
+    }
+
+    private fun initializeSoundEffects() {
+        val attributes = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        val pool = SoundPool.Builder()
+            .setMaxStreams(2)
+            .setAudioAttributes(attributes)
+            .build()
+        soundPool = pool
+        pool.setOnLoadCompleteListener { _, sampleId, status ->
+            if (sampleId == bootSoundId && status == 0) playSound(bootSoundId)
+        }
+        bootSoundId = pool.load(this, R.raw.boot_chime, 1)
+        successSoundId = pool.load(this, R.raw.success_chime, 1)
+        errorSoundId = pool.load(this, R.raw.error_tone, 1)
+    }
+
+    private fun playSound(soundId: Int) {
+        if (soundId == 0 || !preferences.getBoolean("sound_effects", true)) return
+        soundPool?.play(soundId, 0.18f, 0.18f, 1, 0, 1f)
+    }
+
     private fun showPermissionSettings() {
-        val missing = buildList {
-            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != granted) add("microphone")
-            if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != granted) add("contacts")
-            if (checkSelfPermission(Manifest.permission.READ_SMS) != granted) add("SMS")
-            if (checkSelfPermission(Manifest.permission.READ_CALENDAR) != granted) add("calendar")
-            if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != granted) add("location")
-            if (checkSelfPermission(Manifest.permission.CALL_PHONE) != granted) add("calls")
-            if (checkSelfPermission(Manifest.permission.SEND_SMS) != granted) add("send SMS")
-        }
-        if (missing.isEmpty()) {
-            addMessage("Jarvis", "Basic device permissions are granted. Notification access is separate.", speakMessage = inputWasVoice)
-        } else {
-            val code = 5
-            requestPermissions(
-                missing.map {
-                    when (it) {
-                        "microphone" -> Manifest.permission.RECORD_AUDIO
-                        "contacts" -> Manifest.permission.READ_CONTACTS
-                        "SMS" -> Manifest.permission.READ_SMS
-                        "calendar" -> Manifest.permission.READ_CALENDAR
-                        "location" -> Manifest.permission.ACCESS_FINE_LOCATION
-                        "calls" -> Manifest.permission.CALL_PHONE
-                        "send SMS" -> Manifest.permission.SEND_SMS
-                        else -> Manifest.permission.READ_CONTACTS
-                    }
-                }.distinct().toTypedArray(),
-                code
+        val permissionGroups = listOf(
+            "Microphone — voice input" to arrayOf(Manifest.permission.RECORD_AUDIO),
+            "Contacts — find people you name" to arrayOf(Manifest.permission.READ_CONTACTS),
+            "SMS — read text messages" to arrayOf(Manifest.permission.READ_SMS),
+            "Calendar — read your events" to arrayOf(Manifest.permission.READ_CALENDAR),
+            "Location — nearby search" to arrayOf(
+                Manifest.permission.ACCESS_COARSE_LOCATION,
+                Manifest.permission.ACCESS_FINE_LOCATION
+            ),
+            "Phone — place calls in direct mode" to arrayOf(Manifest.permission.CALL_PHONE),
+            "Send SMS — send texts in direct mode" to arrayOf(Manifest.permission.SEND_SMS)
+        )
+        val selected = BooleanArray(permissionGroups.size)
+        AlertDialog.Builder(this)
+            .setTitle("Choose phone access")
+            .setMessage(
+                "Choose only the access you want Jarvis to request. Android will ask separately for each selected permission, and you can deny or revoke any of them. Notification and screen access need separate approval below."
             )
-        }
+            .setMultiChoiceItems(
+                permissionGroups.map { it.first }.toTypedArray(),
+                selected
+            ) { _, which, checked -> selected[which] = checked }
+            .setNegativeButton("Cancel", null)
+            .setNeutralButton("Notification access") { _, _ ->
+                explainAndOpenSettings(
+                    "Notification access",
+                    "Android requires separate approval for notification access. If enabled, Jarvis can read notifications so it can summarize them when you ask.",
+                    Intent("android.settings.NOTIFICATION_LISTENER_DETAIL_SETTINGS")
+                        .putExtra(
+                            "android.provider.extra.NOTIFICATION_LISTENER_COMPONENT_NAME",
+                            ComponentName(this@MainActivity, JarvisNotificationListener::class.java)
+                        ),
+                    Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")
+                )
+            }
+            .setPositiveButton("Continue") { _, _ ->
+                val permissions = permissionGroups
+                    .filterIndexed { index, _ -> selected[index] }
+                    .flatMap { it.second.toList() }
+                    .filter { checkSelfPermission(it) != granted }
+                    .distinct()
+                    .toTypedArray()
+                if (permissions.isEmpty()) {
+                    addMessage("Jarvis", "No new phone permissions selected. You can change access any time in Android Settings.")
+                } else {
+                    requestPermissions(permissions, 5)
+                }
+            }
+            .show()
+    }
+
+    private fun explainAndRequestPermission(
+        permission: String,
+        requestCode: Int,
+        title: String,
+        explanation: String
+    ) {
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage("$explanation\n\nAndroid will show its own permission prompt next. You can choose not to allow access.")
+            .setNegativeButton("Not now", null)
+            .setPositiveButton("Continue") { _, _ ->
+                requestPermissions(arrayOf(permission), requestCode)
+            }
+            .show()
+    }
+
+    private fun explainAndOpenSettings(
+        title: String,
+        explanation: String,
+        intent: Intent,
+        fallbackIntent: Intent? = null
+    ) {
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage("$explanation\n\nJarvis will open Android Settings; you must enable access there.")
+            .setNegativeButton("Not now", null)
+            .setPositiveButton("Open settings") { _, _ ->
+                try {
+                    startActivity(intent)
+                } catch (_: android.content.ActivityNotFoundException) {
+                    if (fallbackIntent == null) {
+                        addMessage("Jarvis", "Android couldn't open that settings page. Open Settings manually and search for ${title.lowercase()}.")
+                    } else {
+                        try {
+                            startActivity(fallbackIntent)
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            addMessage("Jarvis", "Android couldn't open that settings page. Open Settings manually and search for ${title.lowercase()}.")
+                        }
+                    }
+                }
+            }
+            .show()
     }
 
     private fun openWhatsAppDraft(number: String, text: String) {
@@ -1056,6 +1535,66 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun showAppConnectors() {
+        val apps = listOf(
+            "WhatsApp" to "com.whatsapp",
+            "Instagram" to "com.instagram.android",
+            "Google Drive" to "com.google.android.apps.docs",
+            "Gmail" to "com.google.android.gm",
+            "Telegram" to "org.telegram.messenger"
+        )
+        val appStatus = apps.joinToString("\n") { (name, packageName) ->
+            "$name: ${if (isPackageInstalled(packageName)) "installed" else "not installed"}"
+        }
+        val screenStatus = if (isAccessibilityServiceEnabled()) "on" else "off"
+        val notificationStatus = if (isNotificationListenerEnabled()) "on" else "off"
+        val contactsStatus = if (checkSelfPermission(Manifest.permission.READ_CONTACTS) == granted) {
+            "on"
+        } else {
+            "off"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("App connectors")
+            .setMessage(
+                "$appStatus\nContacts access: $contactsStatus\n\nScreen access: $screenStatus\nNotification access: $notificationStatus\n\nChoose an app to open. Jarvis can read visible text from supported apps and notifications only after you enable those Android services and ask. It cannot access hidden chats or private account data through an app API."
+            )
+            .setItems(apps.map { it.first }.plus("Contacts").toTypedArray()) { _, index ->
+                val appName = if (index < apps.size) apps[index].first else "Contacts"
+                openApp(appName)
+            }
+            .setNeutralButton("Screen access") { _, _ ->
+                explainAndOpenSettings(
+                    "Screen access",
+                    "Android requires you to enable Jarvis Screen Reader in Accessibility settings. It can read text visible in supported apps only when you ask Jarvis to summarize that screen.",
+                    Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS").putExtra(
+                        "android.provider.extra.ACCESSIBILITY_SERVICE_COMPONENT_NAME",
+                        ComponentName(this, JarvisAccessibilityService::class.java)
+                    ),
+                    Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                )
+            }
+            .setPositiveButton("Notification access") { _, _ ->
+                explainAndOpenSettings(
+                    "Notification access",
+                    "Android requires separate approval before Jarvis can read notifications.",
+                    Intent("android.settings.NOTIFICATION_LISTENER_DETAIL_SETTINGS").putExtra(
+                        "android.provider.extra.NOTIFICATION_LISTENER_COMPONENT_NAME",
+                        ComponentName(this, JarvisNotificationListener::class.java)
+                    ),
+                    Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")
+                )
+            }
+            .show()
+    }
+
+    private fun isPackageInstalled(packageName: String): Boolean =
+        try {
+            packageManager.getApplicationInfo(packageName, 0)
+            true
+        } catch (_: PackageManager.NameNotFoundException) {
+            false
+        }
+
     private fun findNumber(name: String): String? {
         if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != granted) return null
         contentResolver.query(
@@ -1067,7 +1606,11 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         return null
     }
 
-    private fun askBrain(text: String, photo: ByteArray? = null) {
+    private fun askBrain(
+        text: String,
+        photo: ByteArray? = null,
+        pdfPages: List<ByteArray>? = null
+    ) {
         val apiKey: String?
         try {
             apiKey = readGroqKey()
@@ -1077,6 +1620,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
         if (apiKey.isNullOrBlank()) {
             addMessage("Jarvis", "Set your Groq API key with the button above, then send your message again.")
+            if (photo != null || pdfPages != null) composer.setText(text)
             return
         }
         sendButton.isEnabled = false
@@ -1088,22 +1632,24 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val firstMessage = (history.length() - 12).coerceAtLeast(0)
         val contextEnd = (history.length() - 1).coerceAtLeast(0)
         for (index in firstMessage until contextEnd) context.put(history.get(index))
-        val userContent: Any = if (photo == null) {
+        val imagePages = pdfPages ?: photo?.let(::listOf)
+        val userContent: Any = if (imagePages == null) {
             text
         } else {
-            val parts = JSONArray()
-                .put(JSONObject().put("type", "text").put("text", text))
-                .put(
+            val parts = JSONArray().put(JSONObject().put("type", "text").put("text", text))
+            imagePages.forEach { image ->
+                parts.put(
                     JSONObject()
                         .put("type", "image_url")
                         .put(
                             "image_url",
                             JSONObject().put(
                                 "url",
-                                "data:image/jpeg;base64,${Base64.encodeToString(photo, Base64.NO_WRAP)}"
+                                "data:image/jpeg;base64,${Base64.encodeToString(image, Base64.NO_WRAP)}"
                             )
                         )
                 )
+            }
             parts
         }
         Thread {
@@ -1121,7 +1667,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 var ok = false
                 var lastStatus = 0
                 var lastError = ""
-                val models = if (photo != null) listOf("meta-llama/llama-4-scout-17b-16e-instruct") else listOf(
+                val models = if (imagePages != null) listOf("meta-llama/llama-4-scout-17b-16e-instruct") else listOf(
                     "llama-3.3-70b-versatile",
                     "llama-3.1-8b-instant",
                     "openai/gpt-oss-120b"
@@ -1142,13 +1688,13 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                         setRequestProperty("Authorization", "Bearer $apiKey")
                         doOutput = true
                         connectTimeout = 15000
-                        readTimeout = 30000
+                        readTimeout = if (imagePages != null) 90000 else 30000
                     }
                     conn.outputStream.use { it.write(body.toString().toByteArray()) }
                     lastStatus = conn.responseCode
                     ok = lastStatus in 200..299
-                    resp = (if (ok) conn.inputStream else conn.errorStream)
-                        .bufferedReader().readText()
+                    val responseStream = if (ok) conn.inputStream else conn.errorStream
+                    resp = responseStream?.bufferedReader()?.use { it.readText() }.orEmpty()
                     conn.disconnect()
                     if (ok) break
                     lastError = try {
@@ -1171,6 +1717,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                     thinkingBubble?.let(messages::removeView)
                     thinkingBubble = null
                     addMessage("Jarvis", reply, speakMessage = speakReply)
+                    if (attachedPhoto === photo) attachedPhoto = null
+                    if (attachedPdfPages === pdfPages) attachedPdfPages = null
                     setIdleState()
                 }
             } catch (e: Exception) {
@@ -1178,6 +1726,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                     sendButton.isEnabled = true
                     thinkingBubble?.let(messages::removeView)
                     thinkingBubble = null
+                    if ((photo != null || pdfPages != null) && composer.text.isNullOrBlank()) {
+                        composer.setText(text)
+                    }
                     addMessage("Jarvis", "Groq error: ${e.message ?: "check the key and internet connection"}", speakMessage = speakReply)
                     setIdleState()
                 }
@@ -1247,8 +1798,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 conn.disconnect()
                 runOnUiThread {
                     if (status in 200..299) {
+                        playSound(successSoundId)
                         addMessage("Jarvis", "Groq key verified. AI chat is ready.")
                     } else {
+                        playSound(errorSoundId)
                         val detail = try {
                             JSONObject(response).optJSONObject("error")?.optString("message").orEmpty()
                         } catch (_: Exception) {
@@ -1259,6 +1812,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 }
             } catch (e: Exception) {
                 runOnUiThread {
+                    playSound(errorSoundId)
                     addMessage("Jarvis", "Couldn't test Groq: ${e.message ?: "network unavailable"}")
                 }
             }
@@ -1315,8 +1869,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 }
             }
             3 -> {
-                if (grantResults.firstOrNull() == granted) listen()
-                else addMessage("Jarvis", "Microphone access is needed for voice input.")
+                if (grantResults.firstOrNull() == granted) startVoiceChat()
+                else addMessage("Jarvis", "Microphone access is needed for voice chat.")
             }
             4 -> {
                 if (grantResults.firstOrNull() == granted) readRecentSms()
@@ -1349,7 +1903,15 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
+        stopVoiceChat()
+        soundPool?.release()
+        soundPool = null
         if (::tts.isInitialized) { tts.stop(); tts.shutdown() }
         super.onDestroy()
+    }
+
+    override fun onStop() {
+        stopVoiceChat()
+        super.onStop()
     }
 }
