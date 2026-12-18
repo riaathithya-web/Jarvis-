@@ -143,13 +143,27 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             }
         }
         val permissionButton = Button(this).apply {
-            text = "PERMISSIONS"
+            text = "PHONE ACCESS"
             setOnClickListener { showPermissionSettings() }
         }
         val screenAccessButton = Button(this).apply {
             text = "SCREEN ACCESS"
             setOnClickListener {
-                startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                explainAndOpenSettings(
+                    "Screen access",
+                    "Android requires you to enable Jarvis Screen Reader in Accessibility settings. It can read text visible on your screen only when you ask Jarvis to summarize that screen.",
+                    Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                )
+            }
+        }
+        val notificationAccessButton = Button(this).apply {
+            text = "NOTIFICATION ACCESS"
+            setOnClickListener {
+                explainAndOpenSettings(
+                    "Notification access",
+                    "Android requires separate approval for notification access. If enabled, Jarvis can read notifications so it can summarize them when you ask.",
+                    Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")
+                )
             }
         }
         val simpleAnimationButton = Button(this).apply {
@@ -208,29 +222,35 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             setOnClickListener { sendTypedMessage() }
         }
         val voiceButton = Button(this).apply {
-            text = "MIC"
+            text = "ASK JARVIS BY VOICE"
             setOnClickListener { listen() }
         }
         val photoButton = Button(this).apply {
-            text = "PIC"
+            text = "PHOTO"
             setOnClickListener { choosePhoto() }
         }
         val cameraButton = Button(this).apply {
-            text = "CAM"
+            text = "CAMERA"
             setOnClickListener { takePhoto() }
         }
         val shareButton = Button(this).apply {
-            text = "SHARE"
+            text = "SHARE PHOTO"
             setOnClickListener { sharePhoto() }
         }
-        val inputRow = LinearLayout(this).apply {
+        val textInputRow = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             addView(composer, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(photoButton)
-            addView(cameraButton)
-            addView(shareButton)
-            addView(voiceButton)
             addView(sendButton)
+        }
+        val voiceRow = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            addView(voiceButton, LinearLayout.LayoutParams(-1, -2))
+        }
+        val attachmentsRow = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            addView(photoButton, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(cameraButton, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(shareButton, LinearLayout.LayoutParams(0, -2, 1f))
         }
 
         rootLayout.addView(brandRow)
@@ -239,6 +259,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         rootLayout.addView(stateLabel)
         rootLayout.addView(settings)
         rootLayout.addView(screenAccessButton)
+        rootLayout.addView(notificationAccessButton)
         val appearanceRow = LinearLayout(this).apply {
             gravity = Gravity.CENTER
             addView(simpleAnimationButton, LinearLayout.LayoutParams(0, -2, 1f))
@@ -247,7 +268,15 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
         rootLayout.addView(appearanceRow)
         rootLayout.addView(messageScroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        rootLayout.addView(inputRow)
+        rootLayout.addView(TextView(this).apply {
+            text = "TEXT CHAT"
+            setTextColor(Color.CYAN)
+            textSize = 12f
+            gravity = Gravity.START
+        })
+        rootLayout.addView(textInputRow)
+        rootLayout.addView(voiceRow)
+        rootLayout.addView(attachmentsRow)
         setContentView(rootLayout)
         applyHudTheme(preferences.getString("hud_theme", "cyan") ?: "cyan")
         reactor.setSimpleMode(preferences.getBoolean("simple_animation", false))
@@ -402,12 +431,17 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun listen() {
-        reactor.setState(JarvisState.LISTENING)
-        stateLabel.text = "Listening"
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != granted) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 3)
+            explainAndRequestPermission(
+                Manifest.permission.RECORD_AUDIO,
+                3,
+                "Microphone access",
+                "Jarvis uses the microphone only after you tap Ask Jarvis by Voice, to convert your speech into a message."
+            )
             return
         }
+        reactor.setState(JarvisState.LISTENING)
+        stateLabel.text = "Listening"
         val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                 RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -683,7 +717,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val digits = target.filter { it.isDigit() }
         if (digits.length < 5 && checkSelfPermission(Manifest.permission.READ_CONTACTS) != granted) {
             pendingPermissionCommand = "call $target"
-            requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 2)
+            explainAndRequestPermission(
+                Manifest.permission.READ_CONTACTS,
+                2,
+                "Contacts access",
+                "Jarvis needs Contacts access to look up the number for $target. It will use the matching number only for this call."
+            )
             return
         }
         val number = if (digits.length >= 5) digits else findNumber(target)
@@ -694,7 +733,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         if (directMode) {
             if (checkSelfPermission(Manifest.permission.CALL_PHONE) != granted) {
                 pendingPermissionCommand = "call $target"
-                requestPermissions(arrayOf(Manifest.permission.CALL_PHONE), 6)
+                explainAndRequestPermission(
+                    Manifest.permission.CALL_PHONE,
+                    6,
+                    "Phone permission",
+                    "Direct mode needs Phone permission to place the call to $target. Otherwise, Jarvis can open the dialer for you."
+                )
                 return
             }
             try {
@@ -713,7 +757,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         var num = who.filter { it.isDigit() }
         if (num.length < 5 && checkSelfPermission(Manifest.permission.READ_CONTACTS) != granted) {
             pendingPermissionCommand = "whatsapp $who saying $text"
-            requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 2)
+            explainAndRequestPermission(
+                Manifest.permission.READ_CONTACTS,
+                2,
+                "Contacts access",
+                "Jarvis needs Contacts access to find $who's phone number and prepare your WhatsApp message."
+            )
             return
         }
         if (num.length < 5) num = findNumber(who)?.filter { it.isDigit() } ?: ""
@@ -796,7 +845,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val digits = who.filter { it.isDigit() }
         if (digits.length < 5 && checkSelfPermission(Manifest.permission.READ_CONTACTS) != granted) {
             pendingPermissionCommand = "sms $who saying $text"
-            requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 2)
+            explainAndRequestPermission(
+                Manifest.permission.READ_CONTACTS,
+                2,
+                "Contacts access",
+                "Jarvis needs Contacts access to find the phone number for $who."
+            )
             return
         }
         val number = if (digits.length >= 5) digits else findNumber(who)?.filter { it.isDigit() }
@@ -807,7 +861,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         if (directMode) {
             if (checkSelfPermission(Manifest.permission.SEND_SMS) != granted) {
                 pendingPermissionCommand = "sms $number saying $text"
-                requestPermissions(arrayOf(Manifest.permission.SEND_SMS), 7)
+                explainAndRequestPermission(
+                    Manifest.permission.SEND_SMS,
+                    7,
+                    "Send SMS permission",
+                    "Direct mode needs permission to send this SMS to $number. Jarvis will not send it unless you use direct mode."
+                )
                 return
             }
             sendSms(number, text)
@@ -844,7 +903,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private fun readRecentSms() {
         if (checkSelfPermission(Manifest.permission.READ_SMS) != granted) {
-            requestPermissions(arrayOf(Manifest.permission.READ_SMS), 4)
+            explainAndRequestPermission(
+                Manifest.permission.READ_SMS,
+                4,
+                "Read SMS permission",
+                "Jarvis needs SMS access to show your recent unread text messages. Their content stays on this device unless you ask Jarvis to send it to Groq for a summary."
+            )
             return
         }
         val projection = arrayOf(
@@ -874,7 +938,11 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private fun summarizeNotifications() {
         if (!isNotificationListenerEnabled()) {
-            startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"))
+            explainAndOpenSettings(
+                "Notification access",
+                "Android requires separate approval for notification access. If enabled, Jarvis can read notifications so it can summarize them when you ask.",
+                Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")
+            )
             addMessage("Jarvis", "Enable Jarvis in Notification access, then ask me again.", speakMessage = inputWasVoice)
             return
         }
@@ -893,7 +961,11 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private fun summarizeVisibleScreen() {
         if (!isAccessibilityServiceEnabled()) {
-            startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            explainAndOpenSettings(
+                "Screen access",
+                "Android requires you to enable Jarvis Screen Reader in Accessibility settings. It can read text visible on your screen only when you ask Jarvis to summarize that screen.",
+                Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+            )
             addMessage("Jarvis", "Enable Jarvis screen reader in Accessibility settings, then open the app screen you want summarized and ask me again.", speakMessage = inputWasVoice)
             return
         }
@@ -951,7 +1023,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private fun readCalendarEvents() {
         if (checkSelfPermission(Manifest.permission.READ_CALENDAR) != granted) {
             pendingPermissionCommand = "my agenda"
-            requestPermissions(arrayOf(Manifest.permission.READ_CALENDAR), 8)
+            explainAndRequestPermission(
+                Manifest.permission.READ_CALENDAR,
+                8,
+                "Calendar access",
+                "Jarvis needs Calendar access to list upcoming events from your calendar."
+            )
             return
         }
         val now = System.currentTimeMillis()
@@ -1068,35 +1145,81 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun showPermissionSettings() {
-        val missing = buildList {
-            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != granted) add("microphone")
-            if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != granted) add("contacts")
-            if (checkSelfPermission(Manifest.permission.READ_SMS) != granted) add("SMS")
-            if (checkSelfPermission(Manifest.permission.READ_CALENDAR) != granted) add("calendar")
-            if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != granted) add("location")
-            if (checkSelfPermission(Manifest.permission.CALL_PHONE) != granted) add("calls")
-            if (checkSelfPermission(Manifest.permission.SEND_SMS) != granted) add("send SMS")
-        }
-        if (missing.isEmpty()) {
-            addMessage("Jarvis", "Basic device permissions are granted. Notification access is separate.", speakMessage = inputWasVoice)
-        } else {
-            val code = 5
-            requestPermissions(
-                missing.map {
-                    when (it) {
-                        "microphone" -> Manifest.permission.RECORD_AUDIO
-                        "contacts" -> Manifest.permission.READ_CONTACTS
-                        "SMS" -> Manifest.permission.READ_SMS
-                        "calendar" -> Manifest.permission.READ_CALENDAR
-                        "location" -> Manifest.permission.ACCESS_FINE_LOCATION
-                        "calls" -> Manifest.permission.CALL_PHONE
-                        "send SMS" -> Manifest.permission.SEND_SMS
-                        else -> Manifest.permission.READ_CONTACTS
-                    }
-                }.distinct().toTypedArray(),
-                code
+        val permissionGroups = listOf(
+            "Microphone — voice input" to arrayOf(Manifest.permission.RECORD_AUDIO),
+            "Contacts — find people you name" to arrayOf(Manifest.permission.READ_CONTACTS),
+            "SMS — read text messages" to arrayOf(Manifest.permission.READ_SMS),
+            "Calendar — read your events" to arrayOf(Manifest.permission.READ_CALENDAR),
+            "Location — nearby search" to arrayOf(
+                Manifest.permission.ACCESS_COARSE_LOCATION,
+                Manifest.permission.ACCESS_FINE_LOCATION
+            ),
+            "Phone — place calls in direct mode" to arrayOf(Manifest.permission.CALL_PHONE),
+            "Send SMS — send texts in direct mode" to arrayOf(Manifest.permission.SEND_SMS)
+        )
+        val selected = BooleanArray(permissionGroups.size)
+        AlertDialog.Builder(this)
+            .setTitle("Choose phone access")
+            .setMessage(
+                "Choose only the access you want Jarvis to request. Android will ask separately for each selected permission, and you can deny or revoke any of them. Notification and screen access need separate approval below."
             )
-        }
+            .setMultiChoiceItems(
+                permissionGroups.map { it.first }.toTypedArray(),
+                selected
+            ) { _, which, checked -> selected[which] = checked }
+            .setNegativeButton("Cancel", null)
+            .setNeutralButton("Notification access") { _, _ ->
+                explainAndOpenSettings(
+                    "Notification access",
+                    "Android requires separate approval for notification access. If enabled, Jarvis can read notifications so it can summarize them when you ask.",
+                    Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")
+                )
+            }
+            .setPositiveButton("Continue") { _, _ ->
+                val permissions = permissionGroups
+                    .filterIndexed { index, _ -> selected[index] }
+                    .flatMap { it.second.toList() }
+                    .filter { checkSelfPermission(it) != granted }
+                    .distinct()
+                    .toTypedArray()
+                if (permissions.isEmpty()) {
+                    addMessage("Jarvis", "No new phone permissions selected. You can change access any time in Android Settings.")
+                } else {
+                    requestPermissions(permissions, 5)
+                }
+            }
+            .show()
+    }
+
+    private fun explainAndRequestPermission(
+        permission: String,
+        requestCode: Int,
+        title: String,
+        explanation: String
+    ) {
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage("$explanation\n\nAndroid will show its own permission prompt next. You can choose not to allow access.")
+            .setNegativeButton("Not now", null)
+            .setPositiveButton("Continue") { _, _ ->
+                requestPermissions(arrayOf(permission), requestCode)
+            }
+            .show()
+    }
+
+    private fun explainAndOpenSettings(title: String, explanation: String, intent: Intent) {
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage("$explanation\n\nJarvis will open Android Settings; you must enable access there.")
+            .setNegativeButton("Not now", null)
+            .setPositiveButton("Open settings") { _, _ ->
+                try {
+                    startActivity(intent)
+                } catch (_: android.content.ActivityNotFoundException) {
+                    addMessage("Jarvis", "Android couldn't open that settings page. Open Settings manually and search for ${title.lowercase()}.")
+                }
+            }
+            .show()
     }
 
     private fun openWhatsAppDraft(number: String, text: String) {
