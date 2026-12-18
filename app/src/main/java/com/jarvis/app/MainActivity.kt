@@ -9,6 +9,8 @@ import android.graphics.Color
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.drawable.BitmapDrawable
+import android.media.AudioAttributes
+import android.media.SoundPool
 import android.net.Uri
 import android.os.Bundle
 import android.provider.AlarmClock
@@ -60,6 +62,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var stateLabel: TextView
     private lateinit var languageButton: Button
     private lateinit var rootLayout: LinearLayout
+    private var soundPool: SoundPool? = null
+    private var bootSoundId = 0
+    private var successSoundId = 0
+    private var errorSoundId = 0
     private var thinkingBubble: TextView? = null
     private var pendingPermissionCommand: String? = null
     private var pendingAction: PendingAction? = null
@@ -170,6 +176,15 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 addMessage("Jarvis", "${next.replaceFirstChar { it.uppercase() }} HUD theme selected.", speakMessage = false)
             }
         }
+        val soundButton = Button(this).apply {
+            text = if (preferences.getBoolean("sound_effects", true)) "SOUND ON" else "SOUND OFF"
+            setOnClickListener {
+                val enabled = !preferences.getBoolean("sound_effects", true)
+                preferences.edit().putBoolean("sound_effects", enabled).apply()
+                text = if (enabled) "SOUND ON" else "SOUND OFF"
+                if (enabled) playSound(successSoundId)
+            }
+        }
         settings.addView(keyButton, LinearLayout.LayoutParams(0, -2, 1f))
         settings.addView(languageButton, LinearLayout.LayoutParams(0, -2, 1f))
         settings.addView(permissionButton, LinearLayout.LayoutParams(0, -2, 1f))
@@ -228,6 +243,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             gravity = Gravity.CENTER
             addView(simpleAnimationButton, LinearLayout.LayoutParams(0, -2, 1f))
             addView(themeButton, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(soundButton, LinearLayout.LayoutParams(0, -2, 1f))
         }
         rootLayout.addView(appearanceRow)
         rootLayout.addView(messageScroll, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -235,6 +251,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         setContentView(rootLayout)
         applyHudTheme(preferences.getString("hud_theme", "cyan") ?: "cyan")
         reactor.setSimpleMode(preferences.getBoolean("simple_animation", false))
+        initializeSoundEffects()
         directMode = preferences.getBoolean("direct_mode", false)
         restoreConversation()
         reactor.postDelayed({ reactor.setState(JarvisState.IDLE) }, 1800)
@@ -1027,6 +1044,29 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun initializeSoundEffects() {
+        val attributes = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        val pool = SoundPool.Builder()
+            .setMaxStreams(2)
+            .setAudioAttributes(attributes)
+            .build()
+        soundPool = pool
+        pool.setOnLoadCompleteListener { _, sampleId, status ->
+            if (sampleId == bootSoundId && status == 0) playSound(bootSoundId)
+        }
+        bootSoundId = pool.load(this, R.raw.boot_chime, 1)
+        successSoundId = pool.load(this, R.raw.success_chime, 1)
+        errorSoundId = pool.load(this, R.raw.error_tone, 1)
+    }
+
+    private fun playSound(soundId: Int) {
+        if (soundId == 0 || !preferences.getBoolean("sound_effects", true)) return
+        soundPool?.play(soundId, 0.18f, 0.18f, 1, 0, 1f)
+    }
+
     private fun showPermissionSettings() {
         val missing = buildList {
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != granted) add("microphone")
@@ -1346,8 +1386,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 conn.disconnect()
                 runOnUiThread {
                     if (status in 200..299) {
+                        playSound(successSoundId)
                         addMessage("Jarvis", "Groq key verified. AI chat is ready.")
                     } else {
+                        playSound(errorSoundId)
                         val detail = try {
                             JSONObject(response).optJSONObject("error")?.optString("message").orEmpty()
                         } catch (_: Exception) {
@@ -1358,6 +1400,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 }
             } catch (e: Exception) {
                 runOnUiThread {
+                    playSound(errorSoundId)
                     addMessage("Jarvis", "Couldn't test Groq: ${e.message ?: "network unavailable"}")
                 }
             }
@@ -1448,6 +1491,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
+        soundPool?.release()
+        soundPool = null
         if (::tts.isInitialized) { tts.stop(); tts.shutdown() }
         super.onDestroy()
     }
