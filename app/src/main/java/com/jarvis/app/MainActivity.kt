@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.AlarmClock
@@ -58,6 +59,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var reactor: ArcReactorView
     private lateinit var stateLabel: TextView
     private lateinit var languageButton: Button
+    private lateinit var rootLayout: LinearLayout
     private var thinkingBubble: TextView? = null
     private var pendingPermissionCommand: String? = null
     private var pendingAction: PendingAction? = null
@@ -77,7 +79,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         super.onCreate(savedInstanceState)
         tts = TextToSpeech(this, this)
 
-        val layout = LinearLayout(this).apply {
+        rootLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(20, 20, 20, 16)
             setBackgroundColor(Color.BLACK)
@@ -157,6 +159,17 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 ).show()
             }
         }
+        val themeButton = Button(this).apply {
+            text = "HUD THEME"
+            setOnClickListener {
+                val themes = listOf("cyan", "amber", "violet")
+                val current = preferences.getString("hud_theme", "cyan") ?: "cyan"
+                val next = themes[(themes.indexOf(current).coerceAtLeast(0) + 1) % themes.size]
+                preferences.edit().putString("hud_theme", next).apply()
+                applyHudTheme(next)
+                addMessage("Jarvis", "${next.replaceFirstChar { it.uppercase() }} HUD theme selected.", speakMessage = false)
+            }
+        }
         settings.addView(keyButton, LinearLayout.LayoutParams(0, -2, 1f))
         settings.addView(languageButton, LinearLayout.LayoutParams(0, -2, 1f))
         settings.addView(permissionButton, LinearLayout.LayoutParams(0, -2, 1f))
@@ -205,16 +218,22 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             addView(sendButton)
         }
 
-        layout.addView(brandRow)
-        layout.addView(poweredBy)
-        layout.addView(reactor, reactorLayout)
-        layout.addView(stateLabel)
-        layout.addView(settings)
-        layout.addView(screenAccessButton)
-        layout.addView(simpleAnimationButton)
-        layout.addView(messageScroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        layout.addView(inputRow)
-        setContentView(layout)
+        rootLayout.addView(brandRow)
+        rootLayout.addView(poweredBy)
+        rootLayout.addView(reactor, reactorLayout)
+        rootLayout.addView(stateLabel)
+        rootLayout.addView(settings)
+        rootLayout.addView(screenAccessButton)
+        val appearanceRow = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            addView(simpleAnimationButton, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(themeButton, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        rootLayout.addView(appearanceRow)
+        rootLayout.addView(messageScroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        rootLayout.addView(inputRow)
+        setContentView(rootLayout)
+        applyHudTheme(preferences.getString("hud_theme", "cyan") ?: "cyan")
         reactor.setSimpleMode(preferences.getBoolean("simple_animation", false))
         directMode = preferences.getBoolean("direct_mode", false)
         restoreConversation()
@@ -615,6 +634,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 openPhotos()
             c.contains("open files") || c.contains("file manager") || c.contains("கோப்பு") ->
                 openFiles()
+            c.startsWith("study") || c.startsWith("quiz") || c.contains("revise") ->
+                openStudyLibrary()
             c.startsWith("open ") || c.startsWith("திற ") ->
                 openApp(c.removePrefix("open ").removePrefix("the ").removePrefix("திற ").trim())
             c.startsWith("call ") || c.startsWith("அழை ") || c.startsWith("கூப்பிடு ") ->
@@ -969,6 +990,40 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             addMessage("Jarvis", "File chooser opened.", speakMessage = inputWasVoice)
         } catch (e: Exception) {
             addMessage("Jarvis", "No file chooser is available.", speakMessage = inputWasVoice)
+        }
+    }
+
+    private fun openStudyLibrary() {
+        val library = try {
+            assets.open("study_reference.json").bufferedReader().use { JSONObject(it.readText()) }
+        } catch (e: Exception) {
+            addMessage("Jarvis", "Offline study notes are unavailable.", speakMessage = inputWasVoice)
+            return
+        }
+        val topics = (0 until library.length()).map { library.names()?.getString(it).orEmpty() }
+        AlertDialog.Builder(this)
+            .setTitle("Offline study notes")
+            .setItems(topics.toTypedArray()) { _, index ->
+                val topic = topics[index]
+                addMessage("Jarvis", "$topic\n${library.getString(topic)}", speakMessage = inputWasVoice)
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun applyHudTheme(theme: String) {
+        val resource = when (theme) {
+            "amber" -> R.drawable.hud_amber
+            "violet" -> R.drawable.hud_violet
+            else -> R.drawable.hud_cyan
+        }
+        val bitmap = BitmapFactory.decodeResource(
+            resources,
+            resource,
+            BitmapFactory.Options().apply { inSampleSize = 4 }
+        ) ?: return
+        rootLayout.background = BitmapDrawable(resources, bitmap).apply {
+            gravity = Gravity.FILL
         }
     }
 
